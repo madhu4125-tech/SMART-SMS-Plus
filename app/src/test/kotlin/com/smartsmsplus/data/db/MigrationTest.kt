@@ -18,7 +18,7 @@ import org.robolectric.annotation.Config
 class MigrationTest {
 
     @Test
-    fun migrate1To2PreservesExistingDataAndCreatesRemindersTable() = runTest {
+    fun migrate1To3PreservesExistingDataAndCreatesRemindersTable() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbFile = context.getDatabasePath("migration_test_1_2.db")
         dbFile.parentFile?.mkdirs()
@@ -111,7 +111,7 @@ class MigrationTest {
         }
 
         val migrated = Room.databaseBuilder(context, SmartSmsDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(SmartSmsDatabase.MIGRATION_1_2)
+            .addMigrations(SmartSmsDatabase.MIGRATION_1_2, SmartSmsDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
 
@@ -127,6 +127,8 @@ class MigrationTest {
             val rules = migrated.ruleDao().getAllSenderRules()
             assertEquals(1, rules.size)
             assertEquals("HDFCBK", rules[0].normalizedSender)
+            // v1 rules must retain their historical all-messages behavior after both migrations.
+            assertTrue(rules[0].applyToExisting)
 
             val keywords = migrated.ruleDao().getAllBlockedKeywords()
             assertEquals(1, keywords.size)
