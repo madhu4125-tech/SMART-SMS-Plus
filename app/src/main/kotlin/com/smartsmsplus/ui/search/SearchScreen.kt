@@ -167,7 +167,8 @@ fun SearchScreen(
                 else -> {
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(results, key = { it.smsId }) { message ->
-                            val cleanSender = DisplayFormatters.cleanSenderDisplay(message.address)
+                            val cleanSender = message.displayName?.takeIf { it.isNotBlank() }
+                                ?: DisplayFormatters.cleanSenderDisplay(message.address)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

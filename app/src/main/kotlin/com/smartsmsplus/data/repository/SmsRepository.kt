@@ -357,11 +357,24 @@ class SmsRepository(
                 messageDao.searchByDisplayName(escapedPattern)
             }.getOrDefault(emptyList())
 
-            val merged = (ftsMatches + nameMatches)
+            val mergedEntities = (ftsMatches + nameMatches)
                 .distinctBy { it.smsId }
                 .sortedByDescending { it.timestamp }
                 .take(100)
-                .map { it.toDomain() }
+
+            val threadIds = mergedEntities.map { it.threadId }.distinct()
+            val displayNames = if (threadIds.isNotEmpty()) {
+                runCatching { threadDao.getDisplayNamesByIds(threadIds) }
+                    .getOrDefault(emptyList())
+                    .associate { it.threadId to it.displayName }
+            } else {
+                emptyMap()
+            }
+
+            val merged = mergedEntities.map { entity ->
+                val resolvedName = displayNames[entity.threadId]?.takeIf { it.isNotBlank() }
+                entity.toDomain().copy(displayName = resolvedName)
+            }
 
             if (filter.category == null) merged else merged.filter { it.category == filter.category }
         }

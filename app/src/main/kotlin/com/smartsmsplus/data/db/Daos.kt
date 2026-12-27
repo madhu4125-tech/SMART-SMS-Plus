@@ -89,7 +89,15 @@ interface ThreadDao {
 
     @Query("SELECT COUNT(*) FROM threads")
     suspend fun count(): Int
+
+    @Query("SELECT threadId, displayName FROM threads WHERE threadId IN (:threadIds)")
+    suspend fun getDisplayNamesByIds(threadIds: List<Long>): List<ThreadDisplayName>
 }
+
+data class ThreadDisplayName(
+    val threadId: Long,
+    val displayName: String
+)
 
 @Dao
 interface MessageDao {

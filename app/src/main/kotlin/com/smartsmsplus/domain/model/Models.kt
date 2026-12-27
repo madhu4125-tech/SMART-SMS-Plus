@@ -34,7 +34,8 @@ data class SmsMessage(
     val subId: Int,
     val category: Category,
     val otpCode: String?,
-    val matchReason: String
+    val matchReason: String,
+    val displayName: String? = null
 )
 
 data class SyncState(
