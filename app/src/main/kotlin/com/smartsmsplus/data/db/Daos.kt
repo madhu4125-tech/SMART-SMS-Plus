@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -54,10 +55,10 @@ interface ThreadDao {
     @Query("SELECT * FROM threads WHERE category = :category AND isPinned = 0")
     suspend fun getUnpinnedByCategory(category: String): List<ThreadEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertAll(threads: List<ThreadEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsert(thread: ThreadEntity)
 
     @Query("UPDATE threads SET isPinned = :isPinned WHERE threadId = :threadId")
@@ -66,8 +67,29 @@ interface ThreadDao {
     @Query("UPDATE threads SET preferredSubId = :subId WHERE threadId = :threadId")
     suspend fun setPreferredSubId(threadId: Long, subId: Int)
 
+    @Query("SELECT threadId FROM threads")
+    suspend fun getAllIds(): List<Long>
+
+    @Query("SELECT threadId FROM threads WHERE category = :category")
+    suspend fun getIdsByCategory(category: String): List<Long>
+
+    @Query(
+        """
+        SELECT DISTINCT t.threadId FROM threads t
+        LEFT JOIN messages m
+            ON t.threadId = m.threadId
+            AND m.category = 'OTP'
+            AND m.timestamp >= :recentCutoff
+        WHERE t.category = 'OTP' OR m.smsId IS NOT NULL
+        """
+    )
+    suspend fun getOtpTabThreadIds(recentCutoff: Long): List<Long>
+
     @Query("UPDATE threads SET unreadCount = 0 WHERE threadId = :threadId")
     suspend fun clearUnread(threadId: Long)
+
+    @Query("UPDATE threads SET unreadCount = 0 WHERE threadId IN (:threadIds)")
+    suspend fun clearUnreadByIds(threadIds: List<Long>)
 
     @Query("UPDATE threads SET unreadCount = :unreadCount WHERE threadId = :threadId")
     suspend fun setUnreadCount(threadId: Long, unreadCount: Int)
@@ -143,10 +165,26 @@ interface MessageDao {
         """
         SELECT m.smsId FROM messages m
         INNER JOIN threads t ON m.threadId = t.threadId
-        WHERE m.category = :category AND m.isStarred = 0 AND t.isPinned = 0
+        WHERE m.category = :category
+          AND m.category != 'TRANSACTIONS'
+          AND m.isStarred = 0
+          AND t.isPinned = 0
         """
     )
     suspend fun getDeletableSmsIdsByCategory(category: String): List<Long>
+
+    @Query(
+        """
+        SELECT m.smsId FROM messages m
+        INNER JOIN threads t ON m.threadId = t.threadId
+        WHERE m.smsId IN (:smsIds)
+          AND m.category = :category
+          AND m.category != 'TRANSACTIONS'
+          AND m.isStarred = 0
+          AND t.isPinned = 0
+        """
+    )
+    suspend fun getStillDeletableSmsIdsByCategory(smsIds: List<Long>, category: String): List<Long>
 
     @Query(
         """
@@ -161,6 +199,25 @@ interface MessageDao {
         """
     )
     suspend fun getDeletableSmsIdsOlderThan(category: String, cutoffMs: Long): List<Long>
+
+    @Query(
+        """
+        SELECT m.smsId FROM messages m
+        INNER JOIN threads t ON m.threadId = t.threadId
+        WHERE m.smsId IN (:smsIds)
+          AND m.category = :category
+          AND m.category != 'TRANSACTIONS'
+          AND m.timestamp < :cutoffMs
+          AND m.isRead = 1
+          AND m.isStarred = 0
+          AND t.isPinned = 0
+        """
+    )
+    suspend fun getStillDeletableSmsIdsOlderThan(
+        smsIds: List<Long>,
+        category: String,
+        cutoffMs: Long
+    ): List<Long>
 
     @Query(
         """
@@ -204,6 +261,19 @@ interface MessageDao {
 
     @Query(
         """
+        SELECT m.smsId FROM messages m
+        INNER JOIN threads t ON m.threadId = t.threadId
+        WHERE m.smsId IN (:smsIds)
+          AND m.category = 'OTP'
+          AND m.isRead = 1
+          AND m.isStarred = 0
+          AND t.isPinned = 0
+        """
+    )
+    suspend fun getStillDeletableReadOtpSmsIds(smsIds: List<Long>): List<Long>
+
+    @Query(
+        """
         SELECT DISTINCT m.threadId FROM messages m
         INNER JOIN threads t ON m.threadId = t.threadId
         WHERE m.category = 'OTP'
@@ -228,6 +298,9 @@ interface MessageDao {
 
     @Query("UPDATE messages SET isRead = :isRead WHERE threadId = :threadId")
     suspend fun setThreadRead(threadId: Long, isRead: Boolean)
+
+    @Query("UPDATE messages SET isRead = :isRead WHERE threadId IN (:threadIds)")
+    suspend fun setThreadsRead(threadIds: List<Long>, isRead: Boolean)
 
     @Query("UPDATE messages SET isRead = 1 WHERE category = :category")
     suspend fun markCategoryRead(category: String)
@@ -276,6 +349,18 @@ interface MessageDao {
     @Query(
         """
         SELECT m.* FROM messages m
+        JOIN messages_fts fts ON m.rowid = fts.rowid
+        WHERE messages_fts MATCH :query
+          AND m.category = :category
+        ORDER BY m.timestamp DESC
+        LIMIT 100
+        """
+    )
+    suspend fun searchByCategory(query: String, category: String): List<MessageEntity>
+
+    @Query(
+        """
+        SELECT m.* FROM messages m
         INNER JOIN threads t ON m.threadId = t.threadId
         WHERE t.displayName LIKE :pattern ESCAPE '\'
         ORDER BY m.timestamp DESC
@@ -283,6 +368,18 @@ interface MessageDao {
         """
     )
     suspend fun searchByDisplayName(pattern: String): List<MessageEntity>
+
+    @Query(
+        """
+        SELECT m.* FROM messages m
+        INNER JOIN threads t ON m.threadId = t.threadId
+        WHERE t.displayName LIKE :pattern ESCAPE '\'
+          AND m.category = :category
+        ORDER BY m.timestamp DESC
+        LIMIT 100
+        """
+    )
+    suspend fun searchByDisplayNameAndCategory(pattern: String, category: String): List<MessageEntity>
 
     @Query(
         """

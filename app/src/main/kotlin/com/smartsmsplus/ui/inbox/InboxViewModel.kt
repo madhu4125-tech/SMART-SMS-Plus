@@ -245,7 +245,10 @@ class InboxViewModel(
                     fallbackThreadIds = threads.map { it.threadId }
                 )
             }
-            _toastMessage.tryEmit("Moved ${targets.size} to ${category.displayName}")
+            _toastMessage.tryEmit(
+                if (applyToExisting) "Moved ${targets.size} to ${category.displayName}"
+                else "Saved rule for future messages → ${category.displayName}"
+            )
         }
     }
 

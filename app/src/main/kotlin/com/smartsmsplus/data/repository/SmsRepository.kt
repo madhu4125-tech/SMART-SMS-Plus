@@ -26,11 +26,17 @@ import com.smartsmsplus.domain.model.ThreadSummary
 import com.smartsmsplus.sms.DefaultSmsHelper
 import com.smartsmsplus.sms.SmsSender
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class SmsRepository(
     private val context: Context,
     private val threadDao: ThreadDao,
@@ -38,16 +44,20 @@ class SmsRepository(
     private val ruleDao: RuleDao,
     private val smsSync: TelephonySmsSync,
     private val simManager: SimManager,
-    private val smsSender: SmsSender
+    private val smsSender: SmsSender,
+    private val nowProvider: () -> Long = System::currentTimeMillis,
+    private val otpRefreshTicker: Flow<Unit> = defaultOtpRefreshTicker(),
+    private val isDefaultSmsApp: () -> Boolean = { DefaultSmsHelper.isDefaultSmsApp(context) }
 ) {
     val syncState: StateFlow<SyncState> = smsSync.syncState
 
     fun observeThreads(filter: InboxFilter): Flow<List<ThreadSummary>> {
         val source = when (filter) {
             InboxFilter.ALL -> threadDao.observeAll()
-            InboxFilter.OTP -> threadDao.observeOtpTab(
-                System.currentTimeMillis() - TelephonySmsSync.RECENT_OTP_WINDOW_MS
-            )
+            InboxFilter.OTP -> otpRefreshTicker
+                .map { nowProvider() - TelephonySmsSync.RECENT_OTP_WINDOW_MS }
+                .distinctUntilChanged()
+                .flatMapLatest { cutoff -> threadDao.observeOtpTab(cutoff) }
             else -> threadDao.observeByCategory(filter.category!!.name)
         }
         return source.map { rows -> rows.map { it.toDomain() } }
@@ -62,37 +72,50 @@ class SmsRepository(
     suspend fun syncInbox(forceFull: Boolean = false): Boolean =
         smsSync.syncInbox(forceFull)
 
-    suspend fun markThreadRead(threadId: Long, isRead: Boolean = true) = withContext(Dispatchers.IO) {
-        messageDao.setThreadRead(threadId, isRead = isRead)
-        val unreadCount = if (isRead) 0 else messageDao.countUnreadIncoming(threadId).coerceAtLeast(1)
-        threadDao.setUnreadCount(threadId, unreadCount)
-        if (DefaultSmsHelper.isDefaultSmsApp(context)) {
-            runCatching {
-                val values = ContentValues().apply {
-                    put(Telephony.Sms.READ, if (isRead) 1 else 0)
+    suspend fun markThreadRead(threadId: Long, isRead: Boolean = true) =
+        markThreadsRead(listOf(threadId), isRead)
+
+    suspend fun markThreadsRead(threadIds: Collection<Long>, isRead: Boolean) = withContext(Dispatchers.IO) {
+        val ids = threadIds.distinct()
+        if (ids.isEmpty()) return@withContext
+
+        ids.chunked(PROVIDER_BATCH_SIZE).forEach { chunk ->
+            messageDao.setThreadsRead(chunk, isRead = isRead)
+            if (isRead) {
+                threadDao.clearUnreadByIds(chunk)
+            } else {
+                chunk.forEach { threadId ->
+                    val unreadCount = messageDao.countUnreadIncoming(threadId).coerceAtLeast(1)
+                    threadDao.setUnreadCount(threadId, unreadCount)
                 }
-                context.contentResolver.update(
-                    Telephony.Sms.CONTENT_URI,
-                    values,
-                    "${Telephony.Sms.THREAD_ID} = ?",
-                    arrayOf(threadId.toString())
-                )
+            }
+            if (isDefaultSmsApp()) {
+                runCatching {
+                    val placeholders = chunk.joinToString(",") { "?" }
+                    val args = chunk.map { it.toString() }.toTypedArray()
+                    val values = ContentValues().apply {
+                        put(Telephony.Sms.READ, if (isRead) 1 else 0)
+                    }
+                    context.contentResolver.update(
+                        Telephony.Sms.CONTENT_URI,
+                        values,
+                        "${Telephony.Sms.THREAD_ID} IN ($placeholders)",
+                        args
+                    )
+                }
             }
         }
     }
 
-    suspend fun markThreadsRead(threadIds: Collection<Long>, isRead: Boolean) {
-        threadIds.forEach { markThreadRead(it, isRead) }
-    }
-
     suspend fun markFilterRead(filter: InboxFilter) = withContext(Dispatchers.IO) {
-        if (filter.category == null) {
-            messageDao.markAllRead()
-            threadDao.clearAllUnread()
-        } else {
-            messageDao.markCategoryRead(filter.category.name)
-            threadDao.clearUnreadByCategory(filter.category.name)
+        val targetThreadIds = when (filter) {
+            InboxFilter.ALL -> threadDao.getAllIds()
+            InboxFilter.OTP -> threadDao.getOtpTabThreadIds(
+                nowProvider() - TelephonySmsSync.RECENT_OTP_WINDOW_MS
+            )
+            else -> threadDao.getIdsByCategory(filter.category!!.name)
         }
+        markThreadsRead(targetThreadIds, isRead = true)
     }
 
     suspend fun setThreadPinned(threadId: Long, pinned: Boolean) {
@@ -109,6 +132,7 @@ class SmsRepository(
 
     /**
      * Saves a manual sender override rule and optionally recategorizes existing threads/messages.
+     * When [applyToExisting] is false, existing threads and messages remain unchanged.
      */
     suspend fun overrideSenderCategory(
         normalizedSender: String,
@@ -121,7 +145,7 @@ class SmsRepository(
             SenderRuleEntity(
                 normalizedSender = normalizedSender,
                 category = category.name,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = nowProvider()
             )
         )
         if (applyToExisting) {
@@ -134,48 +158,93 @@ class SmsRepository(
                 }
                 messageDao.recategorizeThreads(matchedThreadIds, category.name, reason)
             }
-        } else {
-            fallbackThreadIds.forEach { threadId ->
-                threadDao.updateCategory(threadId, category.name)
-            }
-            if (fallbackThreadIds.isNotEmpty()) {
-                messageDao.recategorizeThreads(fallbackThreadIds, category.name, reason)
-            }
         }
     }
 
     suspend fun deleteThreadsPermanently(threadIds: Collection<Long>): Result<Int> =
         withContext(Dispatchers.IO) {
             if (threadIds.isEmpty()) return@withContext Result.success(0)
-            if (!DefaultSmsHelper.isDefaultSmsApp(context)) {
+            if (!isDefaultSmsApp()) {
                 return@withContext Result.failure(
                     IllegalStateException("Set SMART SMS+ as default SMS app to permanently delete messages.")
                 )
             }
-            val ids = threadIds.toList()
-            ids.forEach { threadId ->
-                runCatching {
+            var deletedThreads = 0
+            var failedThreads = 0
+            var lastError: Throwable? = null
+
+            threadIds.distinct().forEach { threadId ->
+                val deleteAttempt = runCatching {
                     context.contentResolver.delete(
                         Telephony.Sms.CONTENT_URI,
                         "${Telephony.Sms.THREAD_ID} = ?",
                         arrayOf(threadId.toString())
                     )
                 }
+                if (deleteAttempt.isFailure) {
+                    failedThreads++
+                    lastError = deleteAttempt.exceptionOrNull()
+                    return@forEach
+                }
+
+                val remainingProviderIds = queryProviderIdsForThread(threadId)
+                if (remainingProviderIds == null) {
+                    // Provider query failed or returned null; do not risk removing live local rows.
+                    failedThreads++
+                    return@forEach
+                }
+
+                if (remainingProviderIds.isEmpty()) {
+                    threadDao.deleteById(threadId)
+                    deletedThreads++
+                } else {
+                    // Partial deletion: remove only rows confirmed absent from the provider.
+                    val localPositiveIds = messageDao.getSmsIdsForThread(threadId).filter { it > 0L }
+                    val confirmedGone = localPositiveIds.filter { it !in remainingProviderIds }
+                    if (confirmedGone.isNotEmpty()) {
+                        confirmedGone.chunked(PROVIDER_BATCH_SIZE).forEach { chunk ->
+                            messageDao.deleteByIds(chunk)
+                        }
+                        recomputeThreadSummary(threadId)
+                    }
+                    failedThreads++
+                }
             }
-            threadDao.deleteByIds(ids)
-            Result.success(ids.size)
+
+            formatBatchResult(
+                deletedCount = deletedThreads,
+                failedCount = failedThreads,
+                itemLabel = "conversation(s)",
+                lastError = lastError
+            )
         }
 
     suspend fun deleteMessagePermanently(smsId: Long, threadId: Long): Result<Unit> =
         withContext(Dispatchers.IO) {
-            if (!DefaultSmsHelper.isDefaultSmsApp(context)) {
+            if (!isDefaultSmsApp()) {
                 return@withContext Result.failure(
                     IllegalStateException("Set SMART SMS+ as default SMS app to permanently delete messages.")
                 )
             }
-            runCatching {
+            if (smsId > 0L) {
                 val uri = ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, smsId)
-                context.contentResolver.delete(uri, null, null)
+                val deleteAttempt = runCatching {
+                    context.contentResolver.delete(uri, null, null)
+                }
+                if (deleteAttempt.isFailure) {
+                    return@withContext Result.failure(
+                        deleteAttempt.exceptionOrNull()
+                            ?: IllegalStateException("Failed to delete message from Android SMS provider.")
+                    )
+                }
+                if ((deleteAttempt.getOrNull() ?: 0) <= 0) {
+                    val remaining = queryExistingProviderIds(listOf(smsId))
+                    if (remaining == null || smsId in remaining) {
+                        return@withContext Result.failure(
+                            IllegalStateException("Android SMS provider did not delete this message.")
+                        )
+                    }
+                }
             }
             messageDao.deleteById(smsId)
             recomputeThreadSummary(threadId)
@@ -183,34 +252,29 @@ class SmsRepository(
         }
 
     /**
-     * Permanently deletes non-starred messages in unpinned threads for Promotions or Spam.
+     * Permanently deletes non-starred messages in unpinned threads for Promotions, Spam, or Others.
+     * Transactions are always excluded, and eligibility is rechecked right before each delete batch.
      */
     suspend fun cleanupCategoryNow(category: Category): Result<Int> =
         withContext(Dispatchers.IO) {
-            if (!DefaultSmsHelper.isDefaultSmsApp(context)) {
+            if (!isDefaultSmsApp()) {
                 return@withContext Result.failure(
                     IllegalStateException("Set SMART SMS+ as default SMS app to permanently delete messages.")
                 )
             }
+            if (category == Category.TRANSACTIONS) return@withContext Result.success(0)
             val smsIds = messageDao.getDeletableSmsIdsByCategory(category.name)
             if (smsIds.isEmpty()) return@withContext Result.success(0)
 
             val affectedThreads = threadDao.getUnpinnedByCategory(category.name).map { it.threadId }
-            smsIds.chunked(200).forEach { chunk ->
-                val placeholders = chunk.joinToString(",") { "?" }
-                val args = chunk.map { it.toString() }.toTypedArray()
-                runCatching {
-                    context.contentResolver.delete(
-                        Telephony.Sms.CONTENT_URI,
-                        "${Telephony.Sms._ID} IN ($placeholders)",
-                        args
-                    )
-                }
-                messageDao.deleteByIds(chunk)
+            val outcome = deleteMessagesWithVerification(smsIds) { chunk ->
+                messageDao.getStillDeletableSmsIdsByCategory(chunk, category.name)
             }
 
-            affectedThreads.forEach { recomputeThreadSummary(it) }
-            Result.success(smsIds.size)
+            if (outcome.deletedCount > 0) {
+                affectedThreads.forEach { recomputeThreadSummary(it) }
+            }
+            formatBatchResult(outcome.deletedCount, outcome.failedCount, "message(s)", outcome.lastError)
         }
 
     /**
@@ -218,7 +282,7 @@ class SmsRepository(
      * excluding unread messages, transactions, starred messages, and pinned threads.
      */
     suspend fun previewAutoCleanup(config: RetentionConfig): Int = withContext(Dispatchers.IO) {
-        val targets = CleanupPolicy.evaluateTargets(config, System.currentTimeMillis())
+        val targets = CleanupPolicy.evaluateTargets(config, nowProvider())
         targets.sumOf { target ->
             messageDao.countDeletableOlderThan(target.category.name, target.cutoffTimestampMs)
         }
@@ -226,58 +290,62 @@ class SmsRepository(
 
     /**
      * Executes scheduled permanent cleanup for OTP, Promotions, and Spam based on retention rules.
-     * Never deletes unread messages, financial transactions, starred messages, or pinned threads.
+     * Never deletes unread messages, financial transactions, starred messages, or pinned threads,
+     * and rechecks eligibility immediately before deleting each batch.
      */
     suspend fun runAutoCleanup(config: RetentionConfig): Result<Int> =
         withContext(Dispatchers.IO) {
-            if (!DefaultSmsHelper.isDefaultSmsApp(context)) {
+            if (!isDefaultSmsApp()) {
                 return@withContext Result.failure(
                     IllegalStateException("Set SMART SMS+ as default SMS app to permanently delete messages.")
                 )
             }
-            val targets = CleanupPolicy.evaluateTargets(config, System.currentTimeMillis())
+            val targets = CleanupPolicy.evaluateTargets(config, nowProvider())
             if (targets.isEmpty()) return@withContext Result.success(0)
 
             var totalDeleted = 0
+            var totalFailed = 0
+            var lastError: Throwable? = null
+
             for (target in targets) {
-                val smsIds = messageDao.getDeletableSmsIdsOlderThan(
-                    target.category.name,
-                    target.cutoffTimestampMs
-                )
-                if (smsIds.isEmpty()) continue
-
-                val affectedThreads = messageDao.getDeletableThreadIdsOlderThan(
-                    target.category.name,
-                    target.cutoffTimestampMs
-                )
-
-                smsIds.chunked(200).forEach { chunk ->
-                    val placeholders = chunk.joinToString(",") { "?" }
-                    val args = chunk.map { it.toString() }.toTypedArray()
-                    val providerDeleted = runCatching {
-                        context.contentResolver.delete(
-                            Telephony.Sms.CONTENT_URI,
-                            "${Telephony.Sms._ID} IN ($placeholders)",
-                            args
+                if (target.category != Category.TRANSACTIONS) {
+                    val smsIds = messageDao.getDeletableSmsIdsOlderThan(
+                        target.category.name,
+                        target.cutoffTimestampMs
+                    )
+                    if (smsIds.isNotEmpty()) {
+                        val affectedThreads = messageDao.getDeletableThreadIdsOlderThan(
+                            target.category.name,
+                            target.cutoffTimestampMs
                         )
-                    }
-                    if (providerDeleted.isSuccess) {
-                        messageDao.deleteByIds(chunk)
-                        totalDeleted += chunk.size
+                        val outcome = deleteMessagesWithVerification(smsIds) { chunk ->
+                            messageDao.getStillDeletableSmsIdsOlderThan(
+                                chunk,
+                                target.category.name,
+                                target.cutoffTimestampMs
+                            )
+                        }
+                        totalDeleted += outcome.deletedCount
+                        totalFailed += outcome.failedCount
+                        if (outcome.lastError != null) lastError = outcome.lastError
+
+                        if (outcome.deletedCount > 0) {
+                            affectedThreads.forEach { recomputeThreadSummary(it) }
+                        }
                     }
                 }
-
-                affectedThreads.forEach { recomputeThreadSummary(it) }
             }
-            Result.success(totalDeleted)
+
+            formatBatchResult(totalDeleted, totalFailed, "message(s)", lastError)
         }
 
     /**
      * Permanently deletes read, non-starred OTP messages in unpinned threads.
+     * Rechecks eligibility right before deleting each batch.
      */
     suspend fun cleanupReadOtpsNow(): Result<Int> =
         withContext(Dispatchers.IO) {
-            if (!DefaultSmsHelper.isDefaultSmsApp(context)) {
+            if (!isDefaultSmsApp()) {
                 return@withContext Result.failure(
                     IllegalStateException("Set SMART SMS+ as default SMS app to permanently delete messages.")
                 )
@@ -286,21 +354,14 @@ class SmsRepository(
             if (smsIds.isEmpty()) return@withContext Result.success(0)
 
             val affectedThreads = messageDao.getDeletableReadOtpThreadIds()
-            smsIds.chunked(200).forEach { chunk ->
-                val placeholders = chunk.joinToString(",") { "?" }
-                val args = chunk.map { it.toString() }.toTypedArray()
-                runCatching {
-                    context.contentResolver.delete(
-                        Telephony.Sms.CONTENT_URI,
-                        "${Telephony.Sms._ID} IN ($placeholders)",
-                        args
-                    )
-                }
-                messageDao.deleteByIds(chunk)
+            val outcome = deleteMessagesWithVerification(smsIds) { chunk ->
+                messageDao.getStillDeletableReadOtpSmsIds(chunk)
             }
 
-            affectedThreads.forEach { recomputeThreadSummary(it) }
-            Result.success(smsIds.size)
+            if (outcome.deletedCount > 0) {
+                affectedThreads.forEach { recomputeThreadSummary(it) }
+            }
+            formatBatchResult(outcome.deletedCount, outcome.failedCount, "message(s)", outcome.lastError)
         }
 
     fun observeFailedThreadIds(): Flow<Set<Long>> =
@@ -314,15 +375,155 @@ class SmsRepository(
             }
             val sendResult = smsSender.sendSms(message.address, message.body, targetSubId)
             if (sendResult.isSuccess) {
-                // Only remove the old failed row after the replacement send succeeded.
-                runCatching {
+                // Only remove the old failed row after replacement send AND provider delete succeed.
+                if (message.smsId < 0L) {
+                    messageDao.deleteById(message.smsId)
+                } else {
                     val uri = ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, message.smsId)
-                    context.contentResolver.delete(uri, null, null)
+                    val deleted = runCatching {
+                        context.contentResolver.delete(uri, null, null)
+                    }.getOrNull()
+                    if (deleted != null && deleted > 0) {
+                        messageDao.deleteById(message.smsId)
+                    } else if (deleted == 0) {
+                        val remaining = queryExistingProviderIds(listOf(message.smsId))
+                        if (remaining != null && message.smsId !in remaining) {
+                            messageDao.deleteById(message.smsId)
+                        }
+                    }
                 }
-                messageDao.deleteById(message.smsId)
             }
             sendResult
         }
+
+    private data class BatchDeleteOutcome(
+        val deletedCount: Int,
+        val failedCount: Int,
+        val lastError: Throwable? = null
+    )
+
+    private suspend fun deleteMessagesWithVerification(
+        candidateIds: List<Long>,
+        recheckEligible: suspend (List<Long>) -> List<Long>
+    ): BatchDeleteOutcome {
+        var deletedCount = 0
+        var failedCount = 0
+        var lastError: Throwable? = null
+
+        candidateIds.distinct().chunked(PROVIDER_BATCH_SIZE).forEach { chunk ->
+            val eligible = recheckEligible(chunk)
+            if (eligible.isEmpty()) return@forEach
+
+            val localOnlyIds = eligible.filter { it < 0L }
+            if (localOnlyIds.isNotEmpty()) {
+                messageDao.deleteByIds(localOnlyIds)
+                deletedCount += localOnlyIds.size
+            }
+
+            val providerIds = eligible.filter { it > 0L }
+            if (providerIds.isEmpty()) return@forEach
+
+            val chunkOutcome = deleteProviderChunk(providerIds)
+            deletedCount += chunkOutcome.deletedCount
+            failedCount += chunkOutcome.failedCount
+            if (chunkOutcome.lastError != null) lastError = chunkOutcome.lastError
+        }
+
+        return BatchDeleteOutcome(deletedCount, failedCount, lastError)
+    }
+
+    private suspend fun deleteProviderChunk(providerIds: List<Long>): BatchDeleteOutcome {
+        val placeholders = providerIds.joinToString(",") { "?" }
+        val args = providerIds.map { it.toString() }.toTypedArray()
+        val deleteAttempt = runCatching {
+            context.contentResolver.delete(
+                Telephony.Sms.CONTENT_URI,
+                "${Telephony.Sms._ID} IN ($placeholders)",
+                args
+            )
+        }
+        if (deleteAttempt.isFailure) {
+            return BatchDeleteOutcome(0, providerIds.size, deleteAttempt.exceptionOrNull())
+        }
+
+        val providerDeletedCount = deleteAttempt.getOrNull() ?: 0
+        if (providerDeletedCount >= providerIds.size) {
+            messageDao.deleteByIds(providerIds)
+            return BatchDeleteOutcome(providerIds.size, 0, null)
+        }
+
+        // Handle 0 or partial provider delete by checking which rows actually remain.
+        val stillPresent = queryExistingProviderIds(providerIds)
+            ?: return BatchDeleteOutcome(0, providerIds.size, null)
+
+        val confirmedGone = providerIds.filter { it !in stillPresent }
+        if (confirmedGone.isNotEmpty()) {
+            messageDao.deleteByIds(confirmedGone)
+        }
+        return BatchDeleteOutcome(confirmedGone.size, providerIds.size - confirmedGone.size, null)
+    }
+
+    private fun queryProviderIdsForThread(threadId: Long): Set<Long>? {
+        val cursor = runCatching {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                arrayOf(Telephony.Sms._ID),
+                "${Telephony.Sms.THREAD_ID} = ?",
+                arrayOf(threadId.toString()),
+                null
+            )
+        }.getOrNull() ?: return null
+
+        return cursor.use { c ->
+            val idIdx = c.getColumnIndex(Telephony.Sms._ID)
+            if (idIdx < 0) return null
+            val result = HashSet<Long>(c.count)
+            while (c.moveToNext()) {
+                result.add(c.getLong(idIdx))
+            }
+            result
+        }
+    }
+
+    private fun queryExistingProviderIds(ids: List<Long>): Set<Long>? {
+        if (ids.isEmpty()) return emptySet()
+        val placeholders = ids.joinToString(",") { "?" }
+        val args = ids.map { it.toString() }.toTypedArray()
+        val cursor = runCatching {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                arrayOf(Telephony.Sms._ID),
+                "${Telephony.Sms._ID} IN ($placeholders)",
+                args,
+                null
+            )
+        }.getOrNull() ?: return null
+
+        return cursor.use { c ->
+            val idIdx = c.getColumnIndex(Telephony.Sms._ID)
+            if (idIdx < 0) return null
+            val result = HashSet<Long>(c.count)
+            while (c.moveToNext()) {
+                result.add(c.getLong(idIdx))
+            }
+            result
+        }
+    }
+
+    private fun formatBatchResult(
+        deletedCount: Int,
+        failedCount: Int,
+        itemLabel: String,
+        lastError: Throwable?
+    ): Result<Int> = when {
+        failedCount == 0 -> Result.success(deletedCount)
+        deletedCount == 0 -> Result.failure(
+            lastError ?: IllegalStateException("Failed to delete $failedCount $itemLabel from Android SMS provider.")
+        )
+        else -> Result.failure(
+            IllegalStateException("Deleted $deletedCount $itemLabel; $failedCount could not be deleted.")
+        )
+    }
 
     private suspend fun recomputeThreadSummary(threadId: Long) {
         val latest = messageDao.getLatestForThread(threadId)
@@ -334,7 +535,7 @@ class SmsRepository(
         val unread = messageDao.countUnreadIncoming(threadId)
         val recentOtp = messageDao.getLatestRecentOtp(
             threadId,
-            System.currentTimeMillis() - TelephonySmsSync.RECENT_OTP_WINDOW_MS
+            nowProvider() - TelephonySmsSync.RECENT_OTP_WINDOW_MS
         )
         threadDao.upsert(
             existing.copy(
@@ -363,9 +564,16 @@ class SmsRepository(
             val trimmed = rawQuery.trim()
             if (trimmed.isEmpty()) return@withContext emptyList()
 
+            val targetCategory = filter.category?.name
             val ftsQuery = buildFtsQuery(trimmed)
             val ftsMatches = if (ftsQuery != null) {
-                runCatching { messageDao.search(ftsQuery) }.getOrDefault(emptyList())
+                runCatching {
+                    if (targetCategory == null) {
+                        messageDao.search(ftsQuery)
+                    } else {
+                        messageDao.searchByCategory(ftsQuery, targetCategory)
+                    }
+                }.getOrDefault(emptyList())
             } else {
                 emptyList()
             }
@@ -373,13 +581,20 @@ class SmsRepository(
             // Also match saved contact / cleaned sender display names without requiring a DB migration.
             val escapedPattern = "%${escapeLikePattern(trimmed)}%"
             val nameMatches = runCatching {
-                messageDao.searchByDisplayName(escapedPattern)
+                if (targetCategory == null) {
+                    messageDao.searchByDisplayName(escapedPattern)
+                } else {
+                    messageDao.searchByDisplayNameAndCategory(escapedPattern, targetCategory)
+                }
             }.getOrDefault(emptyList())
 
             val mergedEntities = (ftsMatches + nameMatches)
                 .distinctBy { it.smsId }
+                .let { list ->
+                    if (targetCategory == null) list else list.filter { it.category == targetCategory }
+                }
                 .sortedByDescending { it.timestamp }
-                .take(100)
+                .take(SEARCH_RESULT_LIMIT)
 
             val threadIds = mergedEntities.map { it.threadId }.distinct()
             val displayNames = if (threadIds.isNotEmpty()) {
@@ -390,12 +605,10 @@ class SmsRepository(
                 emptyMap()
             }
 
-            val merged = mergedEntities.map { entity ->
+            mergedEntities.map { entity ->
                 val resolvedName = displayNames[entity.threadId]?.takeIf { it.isNotBlank() }
                 entity.toDomain().copy(displayName = resolvedName)
             }
-
-            if (filter.category == null) merged else merged.filter { it.category == filter.category }
         }
 
     fun observeSenderRules(): Flow<List<SenderRuleEntity>> = ruleDao.observeSenderRules()
@@ -405,7 +618,7 @@ class SmsRepository(
             SenderRuleEntity(
                 normalizedSender = normalizedSender,
                 category = category.name,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = nowProvider()
             )
         )
     }
@@ -430,7 +643,7 @@ class SmsRepository(
             BlockedKeywordEntity(
                 keyword = cleaned,
                 isRegex = isRegex,
-                createdAt = System.currentTimeMillis()
+                createdAt = nowProvider()
             )
         )
     }
@@ -470,6 +683,17 @@ class SmsRepository(
     )
 
     companion object {
+        const val PROVIDER_BATCH_SIZE = 200
+        const val SEARCH_RESULT_LIMIT = 100
+        const val OTP_REFRESH_INTERVAL_MS = 60_000L
+
+        fun defaultOtpRefreshTicker(intervalMs: Long = OTP_REFRESH_INTERVAL_MS): Flow<Unit> = flow {
+            while (true) {
+                emit(Unit)
+                delay(intervalMs)
+            }
+        }
+
         fun escapeLikePattern(raw: String): String = raw
             .replace("\\", "\\\\")
             .replace("%", "\\%")
