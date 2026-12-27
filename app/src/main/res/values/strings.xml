@@ -8,4 +8,15 @@
     <string name="notifications_title">Allow notifications</string>
     <string name="notifications_subtitle">Get instant OTP alerts while keeping Promotions &amp; Spam silent.</string>
     <string name="battery_tip">Tip: Set Battery usage to Unrestricted so OTP alerts and auto-cleanup run reliably.</string>
+    <string name="action_copy_otp">Copy OTP</string>
+    <string name="action_copy_otp_code">Copy %1$s</string>
+    <string name="action_mark_read">Mark read</string>
+    <string name="action_mark_done">Mark done</string>
+    <string name="action_snooze_30m">Snooze 30m</string>
+    <string name="otp_copied_toast">OTP copied</string>
+    <string name="public_otp_message">New OTP message</string>
+    <string name="public_transaction_alert">New transaction alert</string>
+    <string name="public_personal_message">New message</string>
+    <string name="mms_unsupported_title">MMS message not supported</string>
+    <string name="mms_unsupported_body">An MMS or group message arrived. SMART SMS+ currently supports SMS only.</string>
 </resources>

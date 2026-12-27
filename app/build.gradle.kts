@@ -16,6 +16,28 @@ val hasReleaseSigning = signingKeystorePath != null &&
     signingKeyAlias != null &&
     signingKeyPassword != null
 
+val envVersionName: String? = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }
+    ?: (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() }
+val envVersionCode: Int? = System.getenv("VERSION_CODE")?.toIntOrNull()
+    ?: (project.findProperty("versionCode") as? String)?.toIntOrNull()
+
+fun deriveGitTagVersion(): String? = runCatching {
+    val proc = ProcessBuilder("git", "describe", "--tags", "--exact-match")
+        .redirectErrorStream(true)
+        .start()
+    val out = proc.inputStream.bufferedReader().readText().trim()
+    if (proc.waitFor() == 0 && out.startsWith("v")) out.removePrefix("v") else null
+}.getOrNull()
+
+fun semverToVersionCode(version: String): Int? {
+    val parts = version.substringBefore('-').split('.').mapNotNull { it.toIntOrNull() }
+    if (parts.size < 3) return null
+    return parts[0] * 10_000 + parts[1] * 100 + parts[2]
+}
+
+val resolvedVersionName = envVersionName ?: deriveGitTagVersion() ?: "0.2.0"
+val resolvedVersionCode = envVersionCode ?: semverToVersionCode(resolvedVersionName) ?: 6
+
 android {
     namespace = "com.smartsmsplus"
     compileSdk = 35
@@ -24,8 +46,8 @@ android {
         applicationId = "com.smartsmsplus"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.2.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GITHUB_REPO", "\"madhu4125-tech/SMART-SMS-Plus\"")

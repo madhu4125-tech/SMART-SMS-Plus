@@ -36,7 +36,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         }
                     }
                     clipboard?.setPrimaryClip(clip)
-                    Toast.makeText(context, "OTP copied", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        context,
+                        context.getString(com.smartsmsplus.R.string.otp_copied_toast),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
                 if (notificationId >= 0) {
                     NotificationManagerCompat.from(context).cancel(notificationId)

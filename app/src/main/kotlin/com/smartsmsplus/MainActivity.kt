@@ -54,7 +54,12 @@ class MainActivity : ComponentActivity() {
         val app = application as SmartSmsApp
         val container = app.container
         val smsLaunchRecipient = extractRecipientFromIntent(intent)
-        val smsLaunchBody = intent?.getStringExtra("sms_body").orEmpty()
+        val smsLaunchBody = intent?.getStringExtra("sms_body")
+            ?: if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+                intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            } else {
+                ""
+            }
         captureNotificationThreadId(intent)
 
         setContent {
@@ -145,7 +150,7 @@ class MainActivity : ComponentActivity() {
                         com.smartsmsplus.data.prefs.PrefsRepository.CURRENT_REMINDERS_SCAN_VERSION
                     )
                 }
-                if (!smsLaunchRecipient.isNullOrBlank()) {
+                if (!smsLaunchRecipient.isNullOrBlank() || smsLaunchBody.isNotBlank()) {
                     navController.navigate("new_message")
                 }
             }

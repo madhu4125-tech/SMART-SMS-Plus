@@ -124,13 +124,13 @@ class SmsNotifier(private val context: Context) {
 
         if (category == Category.OTP || category == Category.TRANSACTIONS || category == Category.PERSONAL) {
             val publicText = when (category) {
-                Category.OTP -> "New OTP message"
-                Category.TRANSACTIONS -> "New transaction alert"
-                else -> "New message"
+                Category.OTP -> context.getString(com.smartsmsplus.R.string.public_otp_message)
+                Category.TRANSACTIONS -> context.getString(com.smartsmsplus.R.string.public_transaction_alert)
+                else -> context.getString(com.smartsmsplus.R.string.public_personal_message)
             }
             val publicVersion = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(android.R.drawable.sym_action_chat)
-                .setContentTitle("SMART SMS+")
+                .setContentTitle(context.getString(com.smartsmsplus.R.string.app_name))
                 .setContentText(publicText)
                 .build()
             builder
@@ -147,7 +147,7 @@ class SmsNotifier(private val context: Context) {
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .addAction(
                     0,
-                    "Copy $code",
+                    context.getString(com.smartsmsplus.R.string.action_copy_otp_code, code),
                     actionPendingIntent(
                         requestCode = notificationId + 1,
                         action = NotificationActionReceiver.ACTION_COPY_OTP,
@@ -159,7 +159,7 @@ class SmsNotifier(private val context: Context) {
                 )
                 .addAction(
                     0,
-                    "Mark read",
+                    context.getString(com.smartsmsplus.R.string.action_mark_read),
                     actionPendingIntent(
                         requestCode = notificationId + 2,
                         action = NotificationActionReceiver.ACTION_MARK_READ,
@@ -184,7 +184,7 @@ class SmsNotifier(private val context: Context) {
                 )
                 .addAction(
                     0,
-                    "Mark read",
+                    context.getString(com.smartsmsplus.R.string.action_mark_read),
                     actionPendingIntent(
                         requestCode = notificationId + 2,
                         action = NotificationActionReceiver.ACTION_MARK_READ,
@@ -261,12 +261,12 @@ class SmsNotifier(private val context: Context) {
             .setContentIntent(contentPendingIntent)
             .addAction(
                 0,
-                "Mark done",
+                context.getString(com.smartsmsplus.R.string.action_mark_done),
                 PendingIntent.getBroadcast(context, notificationId + 1, doneIntent, flags)
             )
             .addAction(
                 0,
-                "Snooze 30m",
+                context.getString(com.smartsmsplus.R.string.action_snooze_30m),
                 PendingIntent.getBroadcast(context, notificationId + 2, snoozeIntent, flags)
             )
             .build()
@@ -280,14 +280,13 @@ class SmsNotifier(private val context: Context) {
         ensureChannels()
         if (!DefaultSmsHelper.hasNotificationPermission(context)) return
 
+        val title = context.getString(com.smartsmsplus.R.string.mms_unsupported_title)
+        val body = context.getString(com.smartsmsplus.R.string.mms_unsupported_body)
         val notification = NotificationCompat.Builder(context, CHANNEL_OTHERS)
             .setSmallIcon(android.R.drawable.sym_action_chat)
-            .setContentTitle("MMS message not supported")
-            .setContentText("An MMS or group message arrived. SMART SMS+ currently supports SMS only.")
-            .setStyle(
-                NotificationCompat.BigTextStyle()
-                    .bigText("An MMS or group message arrived. SMART SMS+ currently supports SMS only.")
-            )
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .build()
