@@ -1,0 +1,23 @@
+# Gradle / Android build outputs
+*.iml
+.gradle/
+**/build/
+local.properties
+.idea/
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Signing keys & secrets — NEVER commit these
+*.jks
+*.keystore
+*.p12
+signing.properties
+keystore.properties
+
+# Logs & temp
+*.log
+*.apk
+*.aab
+*.sha256

@@ -1,0 +1,60 @@
+package com.smartsmsplus.sms
+
+import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.provider.Telephony
+import com.smartsmsplus.SmartSmsApp
+import com.smartsmsplus.domain.model.DeliveryStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+class SmsStatusReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val smsId = intent.getLongExtra(EXTRA_SMS_ID, -1L)
+        if (smsId <= 0L) return
+
+        val newStatus = when (intent.action) {
+            ACTION_SMS_SENT -> {
+                if (resultCode == Activity.RESULT_OK) DeliveryStatus.SENT else DeliveryStatus.FAILED
+            }
+            ACTION_SMS_DELIVERED -> {
+                if (resultCode == Activity.RESULT_OK) DeliveryStatus.DELIVERED else DeliveryStatus.SENT
+            }
+            else -> return
+        }
+
+        val pendingResult = goAsync()
+        val app = context.applicationContext as SmartSmsApp
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                app.container.database.messageDao().updateStatus(smsId, newStatus.code)
+
+                val uri = ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, smsId)
+                val values = ContentValues().apply {
+                    when (newStatus) {
+                        DeliveryStatus.DELIVERED -> put(Telephony.Sms.STATUS, Telephony.Sms.STATUS_COMPLETE)
+                        DeliveryStatus.SENT -> put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_SENT)
+                        DeliveryStatus.FAILED -> put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_FAILED)
+                        else -> Unit
+                    }
+                }
+                if (values.size() > 0) {
+                    runCatching { context.contentResolver.update(uri, values, null, null) }
+                }
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION_SMS_SENT = "com.smartsmsplus.ACTION_SMS_SENT"
+        const val ACTION_SMS_DELIVERED = "com.smartsmsplus.ACTION_SMS_DELIVERED"
+        const val EXTRA_SMS_ID = "extra_sms_id"
+    }
+}

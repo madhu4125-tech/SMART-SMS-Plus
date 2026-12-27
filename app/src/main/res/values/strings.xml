@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SMART SMS+</string>
+    <string name="search_hint">Search messages</string>
+    <string name="new_message">New message</string>
+    <string name="default_sms_title">Set as default SMS app</string>
+    <string name="default_sms_subtitle">Required to send, receive, and permanently delete messages.</string>
+    <string name="notifications_title">Allow notifications</string>
+    <string name="notifications_subtitle">Get instant OTP alerts while keeping Promotions &amp; Spam silent.</string>
+    <string name="battery_tip">Tip: Set Battery usage to Unrestricted so OTP alerts and auto-cleanup run reliably.</string>
+</resources>

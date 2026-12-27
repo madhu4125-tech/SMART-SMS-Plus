@@ -1,0 +1,255 @@
+package com.smartsmsplus.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Sms
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.smartsmsplus.R
+import com.smartsmsplus.domain.model.Category
+import com.smartsmsplus.domain.model.DisplayFormatters
+import com.smartsmsplus.domain.model.SyncState
+import com.smartsmsplus.ui.theme.LocalExtraColors
+import com.smartsmsplus.ui.theme.categoryAvatarColors
+
+@Composable
+fun MonogramAvatar(
+    displayName: String,
+    category: Category,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
+    isPinned: Boolean = false
+) {
+    val isDark = LocalExtraColors.current.isDark
+    val colors = categoryAvatarColors(category, isDark)
+    val initial = DisplayFormatters.monogramInitial(displayName)
+
+    Box(modifier = modifier.size(size)) {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(colors.fill),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = initial,
+                color = colors.glyph,
+                fontSize = (size.value * 0.41f).sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        if (isPinned) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .border(1.dp, MaterialTheme.colorScheme.background, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.PushPin,
+                    contentDescription = "Pinned",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(10.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SimBadge(
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(
+                width = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(6.dp)
+            )
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+fun OnboardingChecklistCard(
+    isDefaultSms: Boolean,
+    hasNotifications: Boolean,
+    onRequestDefaultSms: () -> Unit,
+    onRequestNotifications: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (isDefaultSms && hasNotifications) return
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "Finish quick setup",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            ChecklistRow(
+                done = isDefaultSms,
+                icon = Icons.Outlined.Sms,
+                title = stringResource(R.string.default_sms_title),
+                subtitle = stringResource(R.string.default_sms_subtitle),
+                actionLabel = "Set default",
+                onAction = onRequestDefaultSms
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            ChecklistRow(
+                done = hasNotifications,
+                icon = Icons.Outlined.Notifications,
+                title = stringResource(R.string.notifications_title),
+                subtitle = stringResource(R.string.notifications_subtitle),
+                actionLabel = "Allow",
+                onAction = onRequestNotifications
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.battery_tip),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                OutlinedButton(onClick = onOpenBatterySettings) {
+                    Text("Settings", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChecklistRow(
+    done: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = if (done) Icons.Outlined.CheckCircle else icon,
+            contentDescription = null,
+            tint = if (done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (!done) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Button(onClick = onAction) {
+                Text(actionLabel, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@Composable
+fun SyncProgressBanner(
+    syncState: SyncState,
+    modifier: Modifier = Modifier
+) {
+    if (!syncState.isSyncing) return
+    val progress = if (syncState.totalCount > 0) {
+        syncState.importedCount.toFloat() / syncState.totalCount.toFloat()
+    } else {
+        0f
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = "Importing messages… ${syncState.importedCount} / ${syncState.totalCount}",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        LinearProgressIndicator(
+            progress = { progress.coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}

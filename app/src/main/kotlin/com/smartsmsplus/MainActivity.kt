@@ -1,0 +1,214 @@
+package com.smartsmsplus
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.smartsmsplus.data.prefs.UserPrefs
+import com.smartsmsplus.sms.DefaultSmsHelper
+import com.smartsmsplus.ui.conversation.ConversationScreen
+import com.smartsmsplus.ui.conversation.ConversationViewModel
+import com.smartsmsplus.ui.conversation.NewMessageScreen
+import com.smartsmsplus.ui.inbox.InboxScreen
+import com.smartsmsplus.ui.inbox.InboxViewModel
+import com.smartsmsplus.ui.settings.SettingsScreen
+import com.smartsmsplus.ui.theme.SmartSmsTheme
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        val app = application as SmartSmsApp
+        val container = app.container
+        val smsLaunchRecipient = extractRecipientFromIntent(intent)
+        val smsLaunchBody = intent?.getStringExtra("sms_body").orEmpty()
+
+        setContent {
+            val prefs by container.prefsRepository.prefsFlow.collectAsStateWithLifecycle(
+                initialValue = UserPrefs()
+            )
+            val navController = rememberNavController()
+            val scope = rememberCoroutineScope()
+
+            var isDefaultSms by remember { mutableStateOf(DefaultSmsHelper.isDefaultSmsApp(this)) }
+            var hasNotifications by remember { mutableStateOf(DefaultSmsHelper.hasNotificationPermission(this)) }
+
+            val inboxViewModel: InboxViewModel = viewModel(
+                factory = viewModelFactory {
+                    initializer { InboxViewModel(container.smsRepository) }
+                }
+            )
+            val inboxState by inboxViewModel.uiState.collectAsStateWithLifecycle()
+
+            val runtimePermissionsLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestMultiplePermissions()
+            ) {
+                isDefaultSms = DefaultSmsHelper.isDefaultSmsApp(this)
+                hasNotifications = DefaultSmsHelper.hasNotificationPermission(this)
+                inboxViewModel.refreshSimsAndSync()
+            }
+
+            val defaultSmsLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.StartActivityForResult()
+            ) {
+                isDefaultSms = DefaultSmsHelper.isDefaultSmsApp(this)
+                runtimePermissionsLauncher.launch(requiredRuntimePermissions())
+            }
+
+            val notificationLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                hasNotifications = granted || DefaultSmsHelper.hasNotificationPermission(this)
+            }
+
+            LaunchedEffect(Unit) {
+                inboxViewModel.refreshSimsAndSync()
+                if (!smsLaunchRecipient.isNullOrBlank()) {
+                    navController.navigate("new_message")
+                }
+            }
+
+            SmartSmsTheme(
+                themeMode = prefs.themeMode,
+                useDynamicColor = prefs.useDynamicColor
+            ) {
+                NavHost(navController = navController, startDestination = "inbox") {
+                    composable("inbox") {
+                        InboxScreen(
+                            state = inboxState,
+                            isDefaultSms = isDefaultSms,
+                            hasNotifications = hasNotifications,
+                            onRequestDefaultSms = {
+                                val intent = DefaultSmsHelper.createRequestDefaultSmsIntent(this@MainActivity)
+                                if (intent != null) {
+                                    defaultSmsLauncher.launch(intent)
+                                } else {
+                                    runtimePermissionsLauncher.launch(requiredRuntimePermissions())
+                                }
+                            },
+                            onRequestNotifications = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    hasNotifications = true
+                                }
+                            },
+                            onOpenBatterySettings = {
+                                startActivity(DefaultSmsHelper.createAppDetailsSettingsIntent(this@MainActivity))
+                            },
+                            onSelectFilter = inboxViewModel::selectFilter,
+                            onToggleUnreadOnly = inboxViewModel::toggleUnreadOnly,
+                            onOpenThread = { threadId ->
+                                navController.navigate("conversation/$threadId")
+                            },
+                            onNewMessage = {
+                                navController.navigate("new_message")
+                            },
+                            onOpenSettings = {
+                                navController.navigate("settings")
+                            },
+                            onSearchTap = {
+                                // FTS4 search screen arrives in Milestone 4.
+                            }
+                        )
+                    }
+
+                    composable(
+                        route = "conversation/{threadId}",
+                        arguments = listOf(navArgument("threadId") { type = NavType.LongType })
+                    ) { backStackEntry ->
+                        val threadId = backStackEntry.arguments?.getLong("threadId") ?: return@composable
+                        val vm: ConversationViewModel = viewModel(
+                            factory = viewModelFactory {
+                                initializer { ConversationViewModel(threadId, container.smsRepository) }
+                            }
+                        )
+                        val state by vm.uiState.collectAsStateWithLifecycle()
+                        ConversationScreen(
+                            state = state,
+                            onBack = { navController.popBackStack() },
+                            onTogglePin = vm::togglePinned,
+                            onCycleSim = vm::cycleSim,
+                            onSend = vm::sendMessage
+                        )
+                    }
+
+                    composable("new_message") {
+                        NewMessageScreen(
+                            initialRecipient = smsLaunchRecipient.orEmpty(),
+                            initialBody = smsLaunchBody,
+                            onBack = { navController.popBackStack() },
+                            onSend = { recipient, body ->
+                                scope.launch {
+                                    val result = container.smsRepository.sendSms(
+                                        recipient = recipient,
+                                        body = body,
+                                        subId = container.smsRepository.getDefaultSmsSubId()
+                                    )
+                                    result.onSuccess { threadId ->
+                                        navController.navigate("conversation/$threadId") {
+                                            popUpTo("inbox")
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
+
+                    composable("settings") {
+                        SettingsScreen(
+                            prefs = prefs,
+                            onBack = { navController.popBackStack() },
+                            onThemeModeChange = { mode ->
+                                scope.launch { container.prefsRepository.setThemeMode(mode) }
+                            },
+                            onDynamicColorChange = { enabled ->
+                                scope.launch { container.prefsRepository.setUseDynamicColor(enabled) }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun requiredRuntimePermissions(): Array<String> = buildList {
+        add(Manifest.permission.READ_SMS)
+        add(Manifest.permission.RECEIVE_SMS)
+        add(Manifest.permission.SEND_SMS)
+        add(Manifest.permission.READ_CONTACTS)
+        add(Manifest.permission.READ_PHONE_STATE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }.toTypedArray()
+
+    private fun extractRecipientFromIntent(intent: Intent?): String? {
+        val data = intent?.data ?: return null
+        val scheme = data.scheme?.lowercase()
+        if (scheme !in setOf("sms", "smsto", "mms", "mmsto")) return null
+        return data.schemeSpecificPart?.substringBefore("?")?.trim()?.takeIf { it.isNotEmpty() }
+    }
+}

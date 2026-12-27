@@ -1,0 +1,201 @@
+package com.smartsmsplus.data.telephony
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.provider.Telephony
+import androidx.core.content.ContextCompat
+import com.smartsmsplus.data.db.MessageDao
+import com.smartsmsplus.data.db.MessageEntity
+import com.smartsmsplus.data.db.ThreadDao
+import com.smartsmsplus.data.db.ThreadEntity
+import com.smartsmsplus.domain.model.Category
+import com.smartsmsplus.domain.model.DeliveryStatus
+import com.smartsmsplus.domain.model.DisplayFormatters
+import com.smartsmsplus.domain.model.SmsDirection
+import com.smartsmsplus.domain.model.SyncState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+
+class TelephonySmsSync(
+    private val context: Context,
+    private val threadDao: ThreadDao,
+    private val messageDao: MessageDao,
+    private val contactResolver: ContactResolver
+) {
+    private val _syncState = MutableStateFlow(SyncState())
+    val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
+
+    fun hasReadSmsPermission(): Boolean =
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Imports SMS messages from Telephony.Sms in batches of 500 on Dispatchers.IO.
+     * Milestone 1 assigns a baseline category (Personal) until Milestone 2 plugs in RuleEngine.
+     */
+    suspend fun syncInbox(forceFull: Boolean = false) = withContext(Dispatchers.IO) {
+        if (!hasReadSmsPermission()) return@withContext
+        if (_syncState.value.isSyncing) return@withContext
+
+        val lastTimestamp = if (forceFull) 0L else (messageDao.getMaxTimestamp() ?: 0L)
+        val selection = if (lastTimestamp > 0L) "${Telephony.Sms.DATE} > ?" else null
+        val selectionArgs = if (lastTimestamp > 0L) arrayOf(lastTimestamp.toString()) else null
+
+        val projection = arrayOf(
+            Telephony.Sms._ID,
+            Telephony.Sms.THREAD_ID,
+            Telephony.Sms.ADDRESS,
+            Telephony.Sms.BODY,
+            Telephony.Sms.DATE,
+            Telephony.Sms.TYPE,
+            Telephony.Sms.STATUS,
+            Telephony.Sms.READ,
+            Telephony.Sms.SUBSCRIPTION_ID
+        )
+
+        val existingThreads = mutableMapOf<Long, ThreadEntity>()
+        val existingStarred = messageDao.getStarredIds().toHashSet()
+
+        val cursor = runCatching {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                "${Telephony.Sms.DATE} ASC"
+            )
+        }.getOrNull() ?: return@withContext
+
+        cursor.use { c ->
+            val total = c.count
+            if (total == 0) return@withContext
+
+            _syncState.value = SyncState(isSyncing = true, importedCount = 0, totalCount = total)
+
+            val idIdx = c.getColumnIndexOrThrow(Telephony.Sms._ID)
+            val threadIdx = c.getColumnIndexOrThrow(Telephony.Sms.THREAD_ID)
+            val addrIdx = c.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
+            val bodyIdx = c.getColumnIndexOrThrow(Telephony.Sms.BODY)
+            val dateIdx = c.getColumnIndexOrThrow(Telephony.Sms.DATE)
+            val typeIdx = c.getColumnIndexOrThrow(Telephony.Sms.TYPE)
+            val statusIdx = c.getColumnIndexOrThrow(Telephony.Sms.STATUS)
+            val readIdx = c.getColumnIndexOrThrow(Telephony.Sms.READ)
+            val subIdx = c.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
+
+            val msgBatch = ArrayList<MessageEntity>(BATCH_SIZE)
+            var processed = 0
+
+            while (c.moveToNext()) {
+                val smsId = c.getLong(idIdx)
+                val threadId = c.getLong(threadIdx)
+                val address = c.getString(addrIdx).orEmpty()
+                val body = c.getString(bodyIdx).orEmpty()
+                val timestamp = c.getLong(dateIdx)
+                val smsType = c.getInt(typeIdx)
+                val providerStatus = c.getInt(statusIdx)
+                val isRead = c.getInt(readIdx) == 1
+                val subId = if (subIdx >= 0 && !c.isNull(subIdx)) c.getInt(subIdx) else -1
+
+                val direction = when (smsType) {
+                    Telephony.Sms.MESSAGE_TYPE_SENT,
+                    Telephony.Sms.MESSAGE_TYPE_OUTBOX,
+                    Telephony.Sms.MESSAGE_TYPE_QUEUED,
+                    Telephony.Sms.MESSAGE_TYPE_FAILED -> SmsDirection.OUTGOING
+                    else -> SmsDirection.INCOMING
+                }
+
+                val status = when {
+                    smsType == Telephony.Sms.MESSAGE_TYPE_FAILED -> DeliveryStatus.FAILED
+                    smsType == Telephony.Sms.MESSAGE_TYPE_OUTBOX ||
+                        smsType == Telephony.Sms.MESSAGE_TYPE_QUEUED -> DeliveryStatus.SENDING
+                    providerStatus == Telephony.Sms.STATUS_COMPLETE -> DeliveryStatus.DELIVERED
+                    direction == SmsDirection.OUTGOING -> DeliveryStatus.SENT
+                    else -> DeliveryStatus.NONE
+                }
+
+                val baseCategory = Category.PERSONAL.name
+                val message = MessageEntity(
+                    smsId = smsId,
+                    threadId = threadId,
+                    address = address,
+                    body = body,
+                    timestamp = timestamp,
+                    direction = direction.code,
+                    status = status.code,
+                    isRead = isRead,
+                    isStarred = smsId in existingStarred,
+                    subId = subId,
+                    category = baseCategory,
+                    otpCode = null,
+                    matchReason = "Imported (Milestone 1)"
+                )
+                msgBatch.add(message)
+
+                val currentThread = existingThreads[threadId] ?: threadDao.getById(threadId)
+                val displayName = currentThread?.displayName
+                    ?: contactResolver.resolveDisplayName(address)
+                val unreadDelta = if (!isRead && direction == SmsDirection.INCOMING) 1 else 0
+                val isNewer = currentThread == null || timestamp >= currentThread.lastMessageAt
+
+                existingThreads[threadId] = ThreadEntity(
+                    threadId = threadId,
+                    rawAddress = if (isNewer) address else currentThread!!.rawAddress,
+                    normalizedSender = currentThread?.normalizedSender
+                        ?: DisplayFormatters.normalizeSenderKey(address),
+                    displayName = displayName,
+                    category = if (isNewer) baseCategory else currentThread!!.category,
+                    snippet = if (isNewer) body.replace('\n', ' ').trim() else currentThread!!.snippet,
+                    lastMessageAt = if (isNewer) timestamp else currentThread!!.lastMessageAt,
+                    unreadCount = (currentThread?.unreadCount ?: 0) + unreadDelta,
+                    isPinned = currentThread?.isPinned ?: false,
+                    preferredSubId = if (subId > 0) subId else (currentThread?.preferredSubId ?: -1),
+                    lastOtpCode = currentThread?.lastOtpCode
+                )
+
+                processed++
+                if (msgBatch.size >= BATCH_SIZE) {
+                    flushBatch(existingThreads.values.toList(), msgBatch)
+                    msgBatch.clear()
+                    _syncState.value = SyncState(
+                        isSyncing = true,
+                        importedCount = processed,
+                        totalCount = total
+                    )
+                }
+            }
+
+            if (msgBatch.isNotEmpty()) {
+                flushBatch(existingThreads.values.toList(), msgBatch)
+                msgBatch.clear()
+            }
+
+            _syncState.value = SyncState(
+                isSyncing = false,
+                importedCount = total,
+                totalCount = total
+            )
+        }
+    }
+
+    private suspend fun flushBatch(
+        threads: List<ThreadEntity>,
+        messages: List<MessageEntity>
+    ) {
+        if (threads.isNotEmpty()) {
+            threadDao.upsertAll(threads)
+        }
+        if (messages.isNotEmpty()) {
+            messageDao.upsertAll(messages)
+        }
+    }
+
+    companion object {
+        const val BATCH_SIZE = 500
+    }
+}
