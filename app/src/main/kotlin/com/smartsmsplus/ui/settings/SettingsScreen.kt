@@ -223,81 +223,18 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.outlineVariant
             )
 
-            SectionHeader("Permanent Auto-Cleanup")
-            Text(
-                text = "Off by default. Unread messages, financial transactions, starred messages, and pinned threads are never auto-deleted.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-
-            RetentionChipGroup(
-                title = "Delete read OTP messages after",
-                options = CleanupPolicy.OTP_HOUR_OPTIONS,
-                selectedValue = prefs.otpRetentionHours,
-                labelFor = CleanupPolicy::formatHoursLabel,
-                onSelect = { hours ->
-                    if (hours > 0 && hours != prefs.otpRetentionHours) {
-                        scope.launch {
-                            val count = onPreviewCleanup(RetentionConfig(otpRetentionHours = hours))
-                            pendingConfirm = PendingRetentionChange(
-                                label = "read OTP messages older than ${CleanupPolicy.formatHoursLabel(hours)}",
-                                previewCount = count
-                            ) { onOtpRetentionChange(hours) }
-                        }
-                    } else {
-                        onOtpRetentionChange(hours)
+            AutoCleanupSection(
+                prefs = prefs,
+                onOtpRetentionChange = onOtpRetentionChange,
+                onPromoRetentionChange = onPromoRetentionChange,
+                onSpamRetentionChange = onSpamRetentionChange,
+                onRequestConfirm = { label, config, onConfirm ->
+                    scope.launch {
+                        val count = onPreviewCleanup(config)
+                        pendingConfirm = PendingRetentionChange(label, count, onConfirm)
                     }
-                }
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            RetentionChipGroup(
-                title = "Delete read Promotions after",
-                options = CleanupPolicy.PROMO_DAY_OPTIONS,
-                selectedValue = prefs.promoRetentionDays,
-                labelFor = CleanupPolicy::formatDaysLabel,
-                onSelect = { days ->
-                    if (days > 0 && days != prefs.promoRetentionDays) {
-                        scope.launch {
-                            val count = onPreviewCleanup(RetentionConfig(promoRetentionDays = days))
-                            pendingConfirm = PendingRetentionChange(
-                                label = "read Promotions older than ${CleanupPolicy.formatDaysLabel(days)}",
-                                previewCount = count
-                            ) { onPromoRetentionChange(days) }
-                        }
-                    } else {
-                        onPromoRetentionChange(days)
-                    }
-                }
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            RetentionChipGroup(
-                title = "Delete read Spam after",
-                options = CleanupPolicy.SPAM_DAY_OPTIONS,
-                selectedValue = prefs.spamRetentionDays,
-                labelFor = CleanupPolicy::formatDaysLabel,
-                onSelect = { days ->
-                    if (days > 0 && days != prefs.spamRetentionDays) {
-                        scope.launch {
-                            val count = onPreviewCleanup(RetentionConfig(spamRetentionDays = days))
-                            pendingConfirm = PendingRetentionChange(
-                                label = "read Spam older than ${CleanupPolicy.formatDaysLabel(days)}",
-                                previewCount = count
-                            ) { onSpamRetentionChange(days) }
-                        }
-                    } else {
-                        onSpamRetentionChange(days)
-                    }
-                }
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-            OutlinedButton(
-                onClick = {
+                },
+                onRunCleanupNow = {
                     scope.launch {
                         onRunCleanupNow()
                             .onSuccess { deleted ->
@@ -311,9 +248,7 @@ fun SettingsScreen(
                             }
                     }
                 }
-            ) {
-                Text("Run cleanup now")
-            }
+            )
 
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 14.dp),
@@ -484,6 +419,84 @@ fun SettingsScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun AutoCleanupSection(
+    prefs: UserPrefs,
+    onOtpRetentionChange: (Int) -> Unit,
+    onPromoRetentionChange: (Int) -> Unit,
+    onSpamRetentionChange: (Int) -> Unit,
+    onRequestConfirm: (String, RetentionConfig, () -> Unit) -> Unit,
+    onRunCleanupNow: () -> Unit
+) {
+    SectionHeader("Permanent Auto-Cleanup")
+    Text(
+        text = "Off by default. Unread messages, financial transactions, starred messages, and pinned threads are never auto-deleted.",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(modifier = Modifier.height(10.dp))
+
+    RetentionChipGroup(
+        title = "Delete read OTP messages after",
+        options = CleanupPolicy.OTP_HOUR_OPTIONS,
+        selectedValue = prefs.otpRetentionHours,
+        labelFor = CleanupPolicy::formatHoursLabel,
+        onSelect = { hours ->
+            if (hours > 0 && hours != prefs.otpRetentionHours) {
+                onRequestConfirm(
+                    "read OTP messages older than ${CleanupPolicy.formatHoursLabel(hours)}",
+                    RetentionConfig(otpRetentionHours = hours)
+                ) { onOtpRetentionChange(hours) }
+            } else {
+                onOtpRetentionChange(hours)
+            }
+        }
+    )
+
+    Spacer(modifier = Modifier.height(10.dp))
+
+    RetentionChipGroup(
+        title = "Delete read Promotions after",
+        options = CleanupPolicy.PROMO_DAY_OPTIONS,
+        selectedValue = prefs.promoRetentionDays,
+        labelFor = CleanupPolicy::formatDaysLabel,
+        onSelect = { days ->
+            if (days > 0 && days != prefs.promoRetentionDays) {
+                onRequestConfirm(
+                    "read Promotions older than ${CleanupPolicy.formatDaysLabel(days)}",
+                    RetentionConfig(promoRetentionDays = days)
+                ) { onPromoRetentionChange(days) }
+            } else {
+                onPromoRetentionChange(days)
+            }
+        }
+    )
+
+    Spacer(modifier = Modifier.height(10.dp))
+
+    RetentionChipGroup(
+        title = "Delete read Spam after",
+        options = CleanupPolicy.SPAM_DAY_OPTIONS,
+        selectedValue = prefs.spamRetentionDays,
+        labelFor = CleanupPolicy::formatDaysLabel,
+        onSelect = { days ->
+            if (days > 0 && days != prefs.spamRetentionDays) {
+                onRequestConfirm(
+                    "read Spam older than ${CleanupPolicy.formatDaysLabel(days)}",
+                    RetentionConfig(spamRetentionDays = days)
+                ) { onSpamRetentionChange(days) }
+            } else {
+                onSpamRetentionChange(days)
+            }
+        }
+    )
+
+    Spacer(modifier = Modifier.height(12.dp))
+    OutlinedButton(onClick = onRunCleanupNow) {
+        Text("Run cleanup now")
     }
 }
 
