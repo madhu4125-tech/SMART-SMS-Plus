@@ -39,6 +39,7 @@ import com.smartsmsplus.ui.search.SearchScreen
 import com.smartsmsplus.ui.settings.SettingsScreen
 import com.smartsmsplus.ui.starred.StarredScreen
 import com.smartsmsplus.ui.theme.SmartSmsTheme
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -104,7 +105,19 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(Unit) {
-                inboxViewModel.refreshSimsAndSync()
+                val currentPrefs = container.prefsRepository.prefsFlow.first()
+                val canReadSms = androidx.core.content.ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    Manifest.permission.READ_SMS
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (canReadSms && currentPrefs.categorizerVersion < com.smartsmsplus.data.prefs.PrefsRepository.CURRENT_CATEGORIZER_VERSION) {
+                    inboxViewModel.refreshSimsAndSync(forceFull = true)
+                    container.prefsRepository.setCategorizerVersion(
+                        com.smartsmsplus.data.prefs.PrefsRepository.CURRENT_CATEGORIZER_VERSION
+                    )
+                } else {
+                    inboxViewModel.refreshSimsAndSync()
+                }
                 if (!smsLaunchRecipient.isNullOrBlank()) {
                     navController.navigate("new_message")
                 }

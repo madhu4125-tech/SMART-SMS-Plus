@@ -17,8 +17,8 @@ data class BlockedKeywordRule(
 enum class DltSuffixHint(val suffix: String, val category: Category, val label: String) {
     PROMOTIONAL("P", Category.PROMOTIONS, "Promotional"),
     TRANSACTIONAL("T", Category.TRANSACTIONS, "Transactional"),
-    SERVICE("S", Category.PERSONAL, "Service"),
-    GOVERNMENT("G", Category.PERSONAL, "Government");
+    SERVICE("S", Category.TRANSACTIONS, "Service"),
+    GOVERNMENT("G", Category.TRANSACTIONS, "Government");
 
     companion object {
         private val suffixRegex = Regex("^[A-Za-z]{2}-[A-Za-z0-9]+-([PTSGptsg])$")
@@ -32,15 +32,16 @@ enum class DltSuffixHint(val suffix: String, val category: Category, val label: 
 }
 
 /**
- * Deterministic, transparent hybrid categorization engine following design_spec.md Section 3:
+ * Deterministic, transparent hybrid categorization engine:
  * 1. Manual sender override (unconditional)
  * 2. Blocked keyword match (with OTP/Transaction safety lift)
  * 3. OTP rule match (+ code extraction)
  * 4. Transaction rule match (with OTP & pre-approved loan promo guards)
  * 5. Saved contact / numeric phone number -> Personal (unless strong promo cues)
  * 6. Promotional keywords -> Promotions
- * 7. India DLT suffix hint (-P, -T, -S, -G)
- * 8. Fallback: numeric -> Personal, alphanumeric -> Promotions
+ * 7. Service / utility / booking updates (non-numeric senders) -> Transactions
+ * 8. India DLT suffix hint (-P -> Promotions, -T/-S/-G -> Transactions)
+ * 9. Fallback: alphanumeric -> Promotions (never Personal for non-human senders)
  */
 class RuleEngine {
 
@@ -61,6 +62,11 @@ class RuleEngine {
 
     private val strongPromoRegex = Regex(
         """(?:\b\d{1,2}%\s*off\b|\bflat\s+(?:rs\.?|inr|₹)?\s*\d+|\bcashback\b|\bsale\b|\bdiscount\b|\bbogo\b|\bcoupon\b|\bpromo\s*code\b|\buse\s+code\b|\bshop\s+now\b|\border\s+now\b|\bbook\s+now\b|\blimited\s+time\b|\bunsubscribe\b|\bopt\s*out\b|\bt&c\b|\bexclusive\s+offer\b|\bfree\s+delivery\b)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val serviceUtilityRegex = Regex(
+        """\b(?:irctc|pnr|train|coach|berth|flight|boarding|ticket|booking|booked|refill|cylinder|lpg|hp\s*gas|hpcl|indane|bharat\s*gas|electricity|power\s+supply|outage|scheduled\s+maintenance|meter\s+reading|consumer\s*(?:no|number|id)|service\s*(?:no|number|id)|bill\s+(?:is\s+)?(?:generated|due|paid)|due\s+date|recharge|plan\s+validity|dispatched|shipped|out\s+for\s+delivery|delivered|tracking\s*(?:id|no|number)|awb|statement\s+is\s+ready)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -129,7 +135,7 @@ class RuleEngine {
         val isNumeric = looksNumericAddress(rawAddress)
         val hasPromoCues = strongPromoRegex.containsMatchIn(body)
 
-        // 5. Known contact or standard numeric sender.
+        // 5. Known contact or standard numeric sender (Personal is strictly for people).
         if (isSavedContact) {
             return if (hasPromoCues) {
                 CategorizationResult(
@@ -171,7 +177,16 @@ class RuleEngine {
             )
         }
 
-        // 7. India DLT suffix hint tie-breaker (-P, -T, -S, -G).
+        // 7. Utility, gas, power, rail/IRCTC, courier & service updates from non-numeric senders.
+        if (serviceUtilityRegex.containsMatchIn(body) || serviceUtilityRegex.containsMatchIn(normalizedSender)) {
+            return CategorizationResult(
+                category = Category.TRANSACTIONS,
+                otpCode = null,
+                matchReason = "Matched: Service / utility update"
+            )
+        }
+
+        // 8. India DLT suffix hint tie-breaker (-P -> Promotions, -T/-S/-G -> Transactions).
         DltSuffixHint.parse(rawAddress)?.let { hint ->
             return CategorizationResult(
                 category = hint.category,
@@ -180,7 +195,7 @@ class RuleEngine {
             )
         }
 
-        // 8. Safe fallback.
+        // 9. Safe fallback: non-human alphanumeric headers never land in Personal.
         return CategorizationResult(
             category = Category.PROMOTIONS,
             otpCode = null,

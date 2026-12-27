@@ -164,7 +164,7 @@ class RuleEngineTest {
 
         val txn = engine.categorize(
             rawAddress = "VK-AXISBK-T",
-            body = "Your monthly statement is ready.",
+            body = "Your latest summary has been uploaded.",
             isSavedContact = false,
             manualOverrides = emptyMap(),
             blockedKeywords = emptyList()
@@ -179,8 +179,57 @@ class RuleEngineTest {
             manualOverrides = emptyMap(),
             blockedKeywords = emptyList()
         )
-        assertEquals(Category.PERSONAL, govt.category)
+        assertEquals(Category.TRANSACTIONS, govt.category)
         assertTrue(govt.matchReason.contains("-G"))
+
+        val service = engine.categorize(
+            rawAddress = "VK-SOMECO-S",
+            body = "Your service request has been updated.",
+            isSavedContact = false,
+            manualOverrides = emptyMap(),
+            blockedKeywords = emptyList()
+        )
+        assertEquals(Category.TRANSACTIONS, service.category)
+        assertTrue(service.matchReason.contains("-S"))
+    }
+
+    @Test
+    fun classifiesUtilitiesIrctcAndHpGasUnderTransactionsNeverPersonal() {
+        val powerBill = engine.categorize(
+            rawAddress = "VK-BESCOM-S",
+            body = "Dear Consumer, scheduled power supply maintenance in your area tomorrow 10 AM to 2 PM.",
+            isSavedContact = false,
+            manualOverrides = emptyMap(),
+            blockedKeywords = emptyList()
+        )
+        assertEquals(Category.TRANSACTIONS, powerBill.category)
+
+        val irctc = engine.categorize(
+            rawAddress = "AD-IRCTCI",
+            body = "PNR 4512345678 Train 12627 DOJ 28-12-26 Confirmed Coach B2 Berth 34.",
+            isSavedContact = false,
+            manualOverrides = emptyMap(),
+            blockedKeywords = emptyList()
+        )
+        assertEquals(Category.TRANSACTIONS, irctc.category)
+
+        val hpGas = engine.categorize(
+            rawAddress = "VM-HPGASL",
+            body = "Your HP Gas LPG refill booking is registered. Cylinder will be delivered shortly.",
+            isSavedContact = false,
+            manualOverrides = emptyMap(),
+            blockedKeywords = emptyList()
+        )
+        assertEquals(Category.TRANSACTIONS, hpGas.category)
+
+        val unknownAlpha = engine.categorize(
+            rawAddress = "VK-UNKNOWN",
+            body = "Hello from our team with an update.",
+            isSavedContact = false,
+            manualOverrides = emptyMap(),
+            blockedKeywords = emptyList()
+        )
+        assertEquals(Category.PROMOTIONS, unknownAlpha.category)
     }
 
     @Test

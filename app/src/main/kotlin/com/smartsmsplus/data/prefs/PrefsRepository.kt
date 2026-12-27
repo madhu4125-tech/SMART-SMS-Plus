@@ -22,7 +22,8 @@ data class UserPrefs(
     val otpRetentionHours: Int = 0,
     val promoRetentionDays: Int = 0,
     val spamRetentionDays: Int = 0,
-    val lastSyncTimestamp: Long = 0L
+    val lastSyncTimestamp: Long = 0L,
+    val categorizerVersion: Int = 0
 )
 
 class PrefsRepository(private val context: Context) {
@@ -34,6 +35,7 @@ class PrefsRepository(private val context: Context) {
         val PROMO_RETENTION_DAYS = intPreferencesKey("promo_retention_days")
         val SPAM_RETENTION_DAYS = intPreferencesKey("spam_retention_days")
         val LAST_SYNC_TIMESTAMP = longPreferencesKey("last_sync_timestamp")
+        val CATEGORIZER_VERSION = intPreferencesKey("categorizer_version")
     }
 
     val prefsFlow: Flow<UserPrefs> = context.dataStore.data.map { prefs ->
@@ -48,7 +50,8 @@ class PrefsRepository(private val context: Context) {
             otpRetentionHours = prefs[Keys.OTP_RETENTION_HOURS] ?: 0,
             promoRetentionDays = prefs[Keys.PROMO_RETENTION_DAYS] ?: 0,
             spamRetentionDays = prefs[Keys.SPAM_RETENTION_DAYS] ?: 0,
-            lastSyncTimestamp = prefs[Keys.LAST_SYNC_TIMESTAMP] ?: 0L
+            lastSyncTimestamp = prefs[Keys.LAST_SYNC_TIMESTAMP] ?: 0L,
+            categorizerVersion = prefs[Keys.CATEGORIZER_VERSION] ?: 0
         )
     }
 
@@ -78,5 +81,13 @@ class PrefsRepository(private val context: Context) {
 
     suspend fun setSpamRetentionDays(days: Int) {
         context.dataStore.edit { it[Keys.SPAM_RETENTION_DAYS] = days.coerceAtLeast(0) }
+    }
+
+    suspend fun setCategorizerVersion(version: Int) {
+        context.dataStore.edit { it[Keys.CATEGORIZER_VERSION] = version }
+    }
+
+    companion object {
+        const val CURRENT_CATEGORIZER_VERSION = 2
     }
 }

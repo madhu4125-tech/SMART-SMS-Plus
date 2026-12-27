@@ -130,7 +130,16 @@ class TelephonySmsSync(
                     else -> DeliveryStatus.NONE
                 }
 
-                val currentThread = existingThreads[threadId] ?: threadDao.getById(threadId)
+                val dbThread = if (forceFull) {
+                    existingThreads[threadId]
+                } else {
+                    existingThreads[threadId] ?: threadDao.getById(threadId)
+                }
+                val preservedThreadMeta = if (forceFull && !existingThreads.containsKey(threadId)) {
+                    threadDao.getById(threadId)
+                } else {
+                    null
+                }
                 val isSavedContact = contactResolver.isSavedContact(address)
                 val result = ruleEngine.categorize(
                     rawAddress = address,
@@ -140,8 +149,8 @@ class TelephonySmsSync(
                     blockedKeywords = blockedKeywords
                 )
 
-                val messageCategory = if (direction == SmsDirection.OUTGOING && currentThread != null) {
-                    currentThread.category
+                val messageCategory = if (direction == SmsDirection.OUTGOING && dbThread != null) {
+                    dbThread.category
                 } else {
                     result.category.name
                 }
@@ -163,10 +172,11 @@ class TelephonySmsSync(
                 )
                 msgBatch.add(message)
 
-                val displayName = currentThread?.displayName
+                val displayName = dbThread?.displayName
+                    ?: preservedThreadMeta?.displayName
                     ?: contactResolver.resolveDisplayName(address)
                 val unreadDelta = if (!isRead && direction == SmsDirection.INCOMING) 1 else 0
-                val isNewer = currentThread == null || timestamp >= currentThread.lastMessageAt
+                val isNewer = dbThread == null || timestamp >= dbThread.lastMessageAt
                 val newRecentOtp = if (
                     direction == SmsDirection.INCOMING &&
                     result.otpCode != null &&
@@ -174,21 +184,21 @@ class TelephonySmsSync(
                 ) {
                     result.otpCode
                 } else {
-                    currentThread?.lastOtpCode
+                    dbThread?.lastOtpCode
                 }
 
                 existingThreads[threadId] = ThreadEntity(
                     threadId = threadId,
-                    rawAddress = if (isNewer) address else currentThread!!.rawAddress,
-                    normalizedSender = currentThread?.normalizedSender
+                    rawAddress = if (isNewer) address else dbThread!!.rawAddress,
+                    normalizedSender = dbThread?.normalizedSender
                         ?: DisplayFormatters.normalizeSenderKey(address),
                     displayName = displayName,
-                    category = if (isNewer) messageCategory else currentThread!!.category,
-                    snippet = if (isNewer) body.replace('\n', ' ').trim() else currentThread!!.snippet,
-                    lastMessageAt = if (isNewer) timestamp else currentThread!!.lastMessageAt,
-                    unreadCount = (currentThread?.unreadCount ?: 0) + unreadDelta,
-                    isPinned = currentThread?.isPinned ?: false,
-                    preferredSubId = if (subId > 0) subId else (currentThread?.preferredSubId ?: -1),
+                    category = if (isNewer) messageCategory else dbThread!!.category,
+                    snippet = if (isNewer) body.replace('\n', ' ').trim() else dbThread!!.snippet,
+                    lastMessageAt = if (isNewer) timestamp else dbThread!!.lastMessageAt,
+                    unreadCount = (dbThread?.unreadCount ?: 0) + unreadDelta,
+                    isPinned = dbThread?.isPinned ?: preservedThreadMeta?.isPinned ?: false,
+                    preferredSubId = if (subId > 0) subId else (dbThread?.preferredSubId ?: preservedThreadMeta?.preferredSubId ?: -1),
                     lastOtpCode = newRecentOtp
                 )
 
