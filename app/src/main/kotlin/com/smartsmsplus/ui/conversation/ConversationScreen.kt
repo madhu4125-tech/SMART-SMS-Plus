@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -83,6 +84,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.outlined.Event
+import com.smartsmsplus.domain.categorizer.RuleEngine
 import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.DeliveryStatus
 import com.smartsmsplus.domain.model.SimInfo
@@ -131,6 +133,7 @@ fun ConversationScreen(
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
     val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val thread = state.thread
 
@@ -211,6 +214,24 @@ fun ConversationScreen(
                     }
                 },
                 actions = {
+                    if (thread != null && RuleEngine.looksNumericAddress(thread.rawAddress)) {
+                        IconButton(
+                            onClick = {
+                                val dialable = thread.rawAddress.trim().filter { it.isDigit() || it == '+' }
+                                val dialIntent = Intent(
+                                    Intent.ACTION_DIAL,
+                                    Uri.parse("tel:${Uri.encode(dialable, "+")}")
+                                )
+                                runCatching { context.startActivity(dialIntent) }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Call,
+                                contentDescription = "Call",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     IconButton(onClick = onTogglePin) {
                         Icon(
                             imageVector = Icons.Outlined.PushPin,
