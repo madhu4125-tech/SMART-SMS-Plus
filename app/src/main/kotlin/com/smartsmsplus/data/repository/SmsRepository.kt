@@ -25,6 +25,7 @@ import com.smartsmsplus.domain.model.SyncState
 import com.smartsmsplus.domain.model.ThreadSummary
 import com.smartsmsplus.sms.DefaultSmsHelper
 import com.smartsmsplus.sms.SmsSender
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -72,42 +73,50 @@ class SmsRepository(
     suspend fun syncInbox(forceFull: Boolean = false): Boolean =
         smsSync.syncInbox(forceFull)
 
-    suspend fun markThreadRead(threadId: Long, isRead: Boolean = true) =
+    suspend fun markThreadRead(threadId: Long, isRead: Boolean = true): Result<Unit> =
         markThreadsRead(listOf(threadId), isRead)
 
-    suspend fun markThreadsRead(threadIds: Collection<Long>, isRead: Boolean) = withContext(Dispatchers.IO) {
-        val ids = threadIds.distinct()
-        if (ids.isEmpty()) return@withContext
+    suspend fun markThreadsRead(threadIds: Collection<Long>, isRead: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            try {
+                val ids = threadIds.distinct()
+                if (ids.isEmpty()) return@withContext Result.success(Unit)
 
-        ids.chunked(PROVIDER_BATCH_SIZE).forEach { chunk ->
-            messageDao.setThreadsRead(chunk, isRead = isRead)
-            if (isRead) {
-                threadDao.clearUnreadByIds(chunk)
-            } else {
-                chunk.forEach { threadId ->
-                    val unreadCount = messageDao.countUnreadIncoming(threadId).coerceAtLeast(1)
-                    threadDao.setUnreadCount(threadId, unreadCount)
-                }
-            }
-            if (isDefaultSmsApp()) {
-                runCatching {
-                    val placeholders = chunk.joinToString(",") { "?" }
-                    val args = chunk.map { it.toString() }.toTypedArray()
-                    val values = ContentValues().apply {
-                        put(Telephony.Sms.READ, if (isRead) 1 else 0)
+                ids.chunked(PROVIDER_BATCH_SIZE).forEach { chunk ->
+                    // Update Android's source of truth first. If it rejects the write, Room stays unchanged.
+                    if (isDefaultSmsApp()) {
+                        val placeholders = chunk.joinToString(",") { "?" }
+                        val args = chunk.map { it.toString() }.toTypedArray()
+                        val values = ContentValues().apply {
+                            put(Telephony.Sms.READ, if (isRead) 1 else 0)
+                        }
+                        context.contentResolver.update(
+                            Telephony.Sms.CONTENT_URI,
+                            values,
+                            "${Telephony.Sms.THREAD_ID} IN ($placeholders)",
+                            args
+                        )
                     }
-                    context.contentResolver.update(
-                        Telephony.Sms.CONTENT_URI,
-                        values,
-                        "${Telephony.Sms.THREAD_ID} IN ($placeholders)",
-                        args
-                    )
+
+                    messageDao.setThreadsRead(chunk, isRead = isRead)
+                    if (isRead) {
+                        threadDao.clearUnreadByIds(chunk)
+                    } else {
+                        chunk.forEach { threadId ->
+                            val unreadCount = messageDao.countUnreadIncoming(threadId).coerceAtLeast(1)
+                            threadDao.setUnreadCount(threadId, unreadCount)
+                        }
+                    }
                 }
+                Result.success(Unit)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
             }
         }
-    }
 
-    suspend fun markFilterRead(filter: InboxFilter) = withContext(Dispatchers.IO) {
+    suspend fun markFilterRead(filter: InboxFilter): Result<Unit> = withContext(Dispatchers.IO) {
         val targetThreadIds = when (filter) {
             InboxFilter.ALL -> threadDao.getAllIds()
             InboxFilter.OTP -> threadDao.getOtpTabThreadIds(
@@ -145,7 +154,8 @@ class SmsRepository(
             SenderRuleEntity(
                 normalizedSender = normalizedSender,
                 category = category.name,
-                updatedAt = nowProvider()
+                updatedAt = nowProvider(),
+                applyToExisting = applyToExisting
             )
         )
         if (applyToExisting) {

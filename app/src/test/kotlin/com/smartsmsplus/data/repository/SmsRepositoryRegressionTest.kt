@@ -210,6 +210,19 @@ class SmsRepositoryRegressionTest {
     }
 
     @Test
+    fun markReadReportsProviderFailureAndLeavesRoomStateUnchanged() = runBlocking {
+        seedThread(1L, "HDFCBK", "PERSONAL", unreadCount = 1)
+        seedMessage(11L, 1L, "HDFCBK", "Hello", fakeNowMs - 1_000L, "PERSONAL", isRead = false)
+        fakeProvider.rows[11L] = FakeSmsRow(11L, 1L, "HDFCBK", "Hello", fakeNowMs - 1_000L, isRead = false)
+        fakeProvider.updateBehavior = { _, _, _, _ -> throw SecurityException("provider write denied") }
+
+        val result = repository.markThreadRead(1L)
+        assertTrue(result.isFailure)
+        assertEquals(false, db.messageDao().getById(11L)?.isRead)
+        assertEquals(1, db.threadDao().getById(1L)?.unreadCount)
+    }
+
+    @Test
     fun bulkMarkReadHandlesMixedOtpThreadsAndRespectsDefaultSmsRole() = runBlocking {
         val recentOtpTs = fakeNowMs - 60_000L
         // Mixed thread: latest message is TRANSACTIONS, but contains a recent OTP message.
@@ -264,6 +277,29 @@ class SmsRepositoryRegressionTest {
         )
         assertEquals("OTHERS", db.threadDao().getById(1L)?.category)
         assertEquals("OTHERS", db.messageDao().getById(1L)?.category)
+    }
+
+    @Test
+    fun futureOnlySenderRuleDoesNotRecategorizeHistoricalMessagesOnFullSync() = runBlocking {
+        seedThread(1L, "POWERCO", "PROMOTIONS")
+        seedMessage(1L, 1L, "POWERCO", "Hello old", fakeNowMs - 1_000L, "PROMOTIONS", isRead = true)
+        fakeProvider.rows[1L] = FakeSmsRow(
+            1L, 1L, "POWERCO", "Hello old", fakeNowMs - 1_000L, isRead = true
+        )
+
+        repository.overrideSenderCategory(
+            normalizedSender = "POWERCO",
+            category = Category.OTHERS,
+            applyToExisting = false,
+            fallbackThreadIds = listOf(1L)
+        )
+        fakeProvider.rows[2L] = FakeSmsRow(
+            2L, 1L, "POWERCO", "Hello new", fakeNowMs + 1_000L, isRead = true
+        )
+
+        assertTrue(smsSync.syncInbox(forceFull = true))
+        assertEquals("PROMOTIONS", db.messageDao().getById(1L)?.category)
+        assertEquals("OTHERS", db.messageDao().getById(2L)?.category)
     }
 
     @Test
@@ -473,6 +509,7 @@ class SmsRepositoryRegressionTest {
         val rows = LinkedHashMap<Long, FakeSmsRow>()
         val updateCount = AtomicInteger(0)
         var deleteBehavior: ((Uri, String?, Array<out String>?) -> Int)? = null
+        var updateBehavior: ((Uri, ContentValues?, String?, Array<out String>?) -> Int)? = null
         var onQuery: ((Array<out String>?) -> Unit)? = null
 
         override fun onCreate(): Boolean = true
@@ -538,6 +575,7 @@ class SmsRepositoryRegressionTest {
             selectionArgs: Array<out String>?
         ): Int {
             updateCount.incrementAndGet()
+            updateBehavior?.let { behavior -> return behavior(uri, values, selection, selectionArgs) }
             return selectionArgs?.size ?: 1
         }
 

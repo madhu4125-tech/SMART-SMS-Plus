@@ -75,6 +75,9 @@ class ConversationViewModel(
     init {
         viewModelScope.launch {
             repository.markThreadRead(threadId)
+                .onFailure { error ->
+                    _toastMessage.tryEmit(error.message ?: "Couldn't update read status")
+                }
         }
     }
 

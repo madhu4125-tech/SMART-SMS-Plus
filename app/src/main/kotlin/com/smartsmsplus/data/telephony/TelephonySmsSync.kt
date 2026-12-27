@@ -10,6 +10,7 @@ import com.smartsmsplus.data.db.MessageEntity
 import com.smartsmsplus.data.db.RuleDao
 import com.smartsmsplus.data.db.ThreadDao
 import com.smartsmsplus.data.db.ThreadEntity
+import com.smartsmsplus.data.db.SenderRuleEntity
 import com.smartsmsplus.domain.categorizer.BlockedKeywordRule
 import com.smartsmsplus.domain.categorizer.RuleEngine
 import com.smartsmsplus.domain.model.Category
@@ -86,6 +87,7 @@ class TelephonySmsSync(
     private suspend fun drainPendingWork() {
         var inFlightSync: CompletableDeferred<Boolean>? = null
         var inFlightReconcile: CompletableDeferred<Boolean>? = null
+        var completedNormally = false
         try {
             while (true) {
                 var runForceFull = false
@@ -105,6 +107,7 @@ class TelephonySmsSync(
                             inFlightSync = null
                         } else {
                             isWorkerActive = false
+                            completedNormally = true
                             return
                         }
                     }
@@ -126,20 +129,22 @@ class TelephonySmsSync(
             if (_syncState.value.isSyncing) {
                 _syncState.value = _syncState.value.copy(isSyncing = false)
             }
-            val leftoverSync: CompletableDeferred<Boolean>?
-            val leftoverReconcile: CompletableDeferred<Boolean>?
-            synchronized(queueLock) {
-                leftoverSync = pendingSyncDeferred
-                leftoverReconcile = pendingReconcileDeferred
-                pendingSyncDeferred = null
-                pendingReconcileDeferred = null
-                pendingForceFull = false
-                isWorkerActive = false
+            if (!completedNormally) {
+                val leftoverSync: CompletableDeferred<Boolean>?
+                val leftoverReconcile: CompletableDeferred<Boolean>?
+                synchronized(queueLock) {
+                    leftoverSync = pendingSyncDeferred
+                    leftoverReconcile = pendingReconcileDeferred
+                    pendingSyncDeferred = null
+                    pendingReconcileDeferred = null
+                    pendingForceFull = false
+                    isWorkerActive = false
+                }
+                inFlightSync?.takeIf { !it.isCompleted }?.complete(false)
+                inFlightReconcile?.takeIf { !it.isCompleted }?.complete(false)
+                leftoverSync?.takeIf { !it.isCompleted }?.complete(false)
+                leftoverReconcile?.takeIf { !it.isCompleted }?.complete(false)
             }
-            inFlightSync?.takeIf { !it.isCompleted }?.complete(false)
-            inFlightReconcile?.takeIf { !it.isCompleted }?.complete(false)
-            leftoverSync?.takeIf { !it.isCompleted }?.complete(false)
-            leftoverReconcile?.takeIf { !it.isCompleted }?.complete(false)
         }
     }
 
@@ -166,7 +171,7 @@ class TelephonySmsSync(
         )
 
         val manualOverrides = ruleDao.getAllSenderRules()
-            .associate { it.normalizedSender to Category.fromStored(it.category) }
+            .associateBy { it.normalizedSender }
         val blockedKeywords = ruleDao.getAllBlockedKeywords()
             .map { BlockedKeywordRule(it.keyword, it.isRegex) }
         val existingThreads = mutableMapOf<Long, ThreadEntity>()
@@ -237,7 +242,7 @@ class TelephonySmsSync(
 
     private data class SyncBatchContext(
         val forceFull: Boolean,
-        val manualOverrides: Map<String, Category>,
+        val manualOverrides: Map<String, SenderRuleEntity>,
         val blockedKeywords: List<BlockedKeywordRule>,
         val existingThreads: MutableMap<Long, ThreadEntity>,
         val existingStarred: Set<Long>,
@@ -281,11 +286,19 @@ class TelephonySmsSync(
             null
         }
 
+        val senderRule = ctx.manualOverrides[DisplayFormatters.normalizeSenderKey(address)]
+        val applicableManualOverrides = if (
+            senderRule != null && (senderRule.applyToExisting || timestamp >= senderRule.updatedAt)
+        ) {
+            mapOf(senderRule.normalizedSender to Category.fromStored(senderRule.category))
+        } else {
+            emptyMap()
+        }
         val result = ruleEngine.categorize(
             rawAddress = address,
             body = body,
             isSavedContact = contactResolver.isSavedContact(address),
-            manualOverrides = ctx.manualOverrides,
+            manualOverrides = applicableManualOverrides,
             blockedKeywords = ctx.blockedKeywords
         )
         val messageCategory = if (direction == SmsDirection.OUTGOING && dbThread != null) {

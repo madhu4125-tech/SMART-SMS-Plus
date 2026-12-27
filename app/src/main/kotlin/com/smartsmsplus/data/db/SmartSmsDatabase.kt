@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BlockedKeywordEntity::class,
         ReminderEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class SmartSmsDatabase : RoomDatabase() {
@@ -63,13 +63,22 @@ abstract class SmartSmsDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Existing manual rules historically applied to every message.
+                db.execSQL(
+                    "ALTER TABLE `sender_rules` ADD COLUMN `applyToExisting` INTEGER NOT NULL DEFAULT 1"
+                )
+            }
+        }
+
         fun create(context: Context): SmartSmsDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 SmartSmsDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }

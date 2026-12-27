@@ -211,6 +211,9 @@ class InboxViewModel(
     fun toggleThreadRead(thread: ThreadSummary) {
         viewModelScope.launch {
             repository.markThreadRead(thread.threadId, isRead = thread.unreadCount > 0)
+                .onFailure { error ->
+                    _toastMessage.tryEmit(error.message ?: "Couldn't update read status")
+                }
         }
     }
 
@@ -220,6 +223,9 @@ class InboxViewModel(
         selectedThreadIds.value = emptySet()
         viewModelScope.launch {
             repository.markThreadsRead(ids, isRead)
+                .onFailure { error ->
+                    _toastMessage.tryEmit(error.message ?: "Couldn't update read status")
+                }
         }
     }
 
@@ -227,7 +233,10 @@ class InboxViewModel(
         val filter = selectedFilter.value
         viewModelScope.launch {
             repository.markFilterRead(filter)
-            _toastMessage.tryEmit("Marked all read in ${filter.label}")
+                .onSuccess { _toastMessage.tryEmit("Marked all read in ${filter.label}") }
+                .onFailure { error ->
+                    _toastMessage.tryEmit(error.message ?: "Couldn't update read status")
+                }
         }
     }
 

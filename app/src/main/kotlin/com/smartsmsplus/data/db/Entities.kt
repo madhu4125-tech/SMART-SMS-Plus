@@ -64,7 +64,8 @@ data class MessageFtsEntity(
 data class SenderRuleEntity(
     @PrimaryKey val normalizedSender: String,
     val category: String,
-    val updatedAt: Long
+    val updatedAt: Long,
+    @ColumnInfo(defaultValue = "1") val applyToExisting: Boolean = true
 )
 
 @Entity(tableName = "blocked_keywords")
