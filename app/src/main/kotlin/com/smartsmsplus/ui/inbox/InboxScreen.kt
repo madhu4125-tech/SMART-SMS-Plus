@@ -1,9 +1,11 @@
 package com.smartsmsplus.ui.inbox
 
 import android.text.format.DateUtils
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,14 +24,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.Rule
 import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.MarkEmailRead
+import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.Menu
-import androidx.compose.material.icons.outlined.Rule
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,30 +51,55 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.smartsmsplus.R
+import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.InboxFilter
 import com.smartsmsplus.domain.model.SimInfo
 import com.smartsmsplus.domain.model.ThreadSummary
 import com.smartsmsplus.ui.components.MonogramAvatar
+import com.smartsmsplus.ui.components.MoveToCategoryDialog
 import com.smartsmsplus.ui.components.OnboardingChecklistCard
+import com.smartsmsplus.ui.components.OtpCopyChip
 import com.smartsmsplus.ui.components.SimBadge
 import com.smartsmsplus.ui.components.SyncProgressBanner
+import com.smartsmsplus.ui.theme.LocalExtraColors
+import com.smartsmsplus.ui.theme.SmartSmsColors
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InboxScreen(
     state: InboxUiState,
+    toastFlow: SharedFlow<String>,
     isDefaultSms: Boolean,
     hasNotifications: Boolean,
     onRequestDefaultSms: () -> Unit,
@@ -71,12 +108,48 @@ fun InboxScreen(
     onSelectFilter: (InboxFilter) -> Unit,
     onToggleUnreadOnly: () -> Unit,
     onOpenThread: (Long) -> Unit,
+    onToggleSelectThread: (Long) -> Unit,
+    onClearSelection: () -> Unit,
+    onToggleThreadRead: (ThreadSummary) -> Unit,
+    onMarkSelectedRead: (Boolean) -> Unit,
+    onMarkCurrentTabRead: () -> Unit,
+    onMoveSelected: (Category, Boolean) -> Unit,
+    onStageDelete: (Long) -> Unit,
+    onUndoDelete: (Long) -> Unit,
+    onCommitPendingDelete: (Long) -> Unit,
+    onFlushPendingDeletes: () -> Unit,
+    onDeleteSelectedNow: () -> Unit,
+    onCleanupCategoryNow: () -> Unit,
     onNewMessage: () -> Unit,
     onOpenSettings: () -> Unit,
     onSearchTap: () -> Unit
 ) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val snackbarHostState = remember { SnackbarHostState() }
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+
+    var showTabMenu by remember { mutableStateOf(false) }
+    var showMoveDialog by remember { mutableStateOf(false) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
+    var showCleanupConfirm by remember { mutableStateOf(false) }
+
+    val inSelectionMode = state.selectedThreadIds.isNotEmpty()
+    val canCleanupTab = state.selectedFilter == InboxFilter.PROMOTIONS ||
+        state.selectedFilter == InboxFilter.SPAM
+
+    LaunchedEffect(toastFlow) {
+        toastFlow.collect { msg ->
+            snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
+        }
+    }
+
+    // Flush any pending swipe-delete if the user navigates away before snackbar dismisses.
+    DisposableEffect(Unit) {
+        onDispose {
+            onFlushPendingDeletes()
+        }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -98,7 +171,7 @@ fun InboxScreen(
                 )
                 NavigationDrawerItem(
                     label = { Text("Rules & Blocked (Milestone 4)") },
-                    icon = { Icon(Icons.Outlined.Rule, contentDescription = null) },
+                    icon = { Icon(Icons.AutoMirrored.Outlined.Rule, contentDescription = null) },
                     selected = false,
                     onClick = { scope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp)
@@ -125,17 +198,20 @@ fun InboxScreen(
     ) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             floatingActionButton = {
-                FloatingActionButton(
-                    onClick = onNewMessage,
-                    shape = RoundedCornerShape(16.dp),
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Edit,
-                        contentDescription = stringResource(R.string.new_message)
-                    )
+                if (!inSelectionMode) {
+                    FloatingActionButton(
+                        onClick = onNewMessage,
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = stringResource(R.string.new_message)
+                        )
+                    }
                 }
             }
         ) { innerPadding ->
@@ -144,41 +220,82 @@ fun InboxScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                // Gmail-style pill search bar (no profile icon — local-only SMS app)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .height(52.dp)
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                        .clickable(onClick = onSearchTap)
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                        Icon(
-                            imageVector = Icons.Outlined.Menu,
-                            contentDescription = "Open menu",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.search_hint),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
+                if (inSelectionMode) {
+                    SelectionActionBar(
+                        selectedCount = state.selectedThreadIds.size,
+                        onClear = onClearSelection,
+                        onMarkRead = { onMarkSelectedRead(true) },
+                        onMarkUnread = { onMarkSelectedRead(false) },
+                        onMove = { showMoveDialog = true },
+                        onDelete = { showBulkDeleteConfirm = true }
                     )
-                    IconButton(onClick = onToggleUnreadOnly) {
-                        Icon(
-                            imageVector = Icons.Outlined.FilterList,
-                            contentDescription = "Toggle unread filter",
-                            tint = if (state.unreadOnly) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
+                } else {
+                    // Gmail-style pill search bar (no profile icon — local-only SMS app)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .height(52.dp)
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .clickable(onClick = onSearchTap)
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Menu,
+                                contentDescription = "Open menu",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.search_hint),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
                         )
+                        IconButton(onClick = onToggleUnreadOnly) {
+                            Icon(
+                                imageVector = Icons.Outlined.FilterList,
+                                contentDescription = "Toggle unread filter",
+                                tint = if (state.unreadOnly) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { showTabMenu = true }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MoreVert,
+                                    contentDescription = "Tab actions",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showTabMenu,
+                                onDismissRequest = { showTabMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Mark all read") },
+                                    onClick = {
+                                        showTabMenu = false
+                                        onMarkCurrentTabRead()
+                                    }
+                                )
+                                if (canCleanupTab) {
+                                    DropdownMenuItem(
+                                        text = { Text("Clean up ${state.selectedFilter.label} now") },
+                                        onClick = {
+                                            showTabMenu = false
+                                            showCleanupConfirm = true
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -232,10 +349,45 @@ fun InboxScreen(
                 } else {
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(state.threads, key = { it.threadId }) { thread ->
-                            ThreadRow(
+                            val isSelected = thread.threadId in state.selectedThreadIds
+                            SwipeableThreadRow(
                                 thread = thread,
                                 sims = state.activeSims,
-                                onClick = { onOpenThread(thread.threadId) }
+                                isSelected = isSelected,
+                                swipeEnabled = !inSelectionMode,
+                                onToggleRead = { onToggleThreadRead(thread) },
+                                onSwipeDelete = {
+                                    onStageDelete(thread.threadId)
+                                    scope.launch {
+                                        val res = snackbarHostState.showSnackbar(
+                                            message = "Conversation deleted",
+                                            actionLabel = "Undo",
+                                            duration = SnackbarDuration.Short
+                                        )
+                                        if (res == SnackbarResult.ActionPerformed) {
+                                            onUndoDelete(thread.threadId)
+                                        } else {
+                                            onCommitPendingDelete(thread.threadId)
+                                        }
+                                    }
+                                },
+                                onCopyOtp = { code ->
+                                    clipboardManager.setText(AnnotatedString(code))
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            message = "Copied OTP $code",
+                                            duration = SnackbarDuration.Short
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    if (inSelectionMode) {
+                                        onToggleSelectThread(thread.threadId)
+                                    } else {
+                                        onOpenThread(thread.threadId)
+                                    }
+                                },
+                                onLongClick = { onToggleSelectThread(thread.threadId) }
                             )
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant,
@@ -248,6 +400,202 @@ fun InboxScreen(
             }
         }
     }
+
+    if (showMoveDialog) {
+        val initial = state.threads
+            .firstOrNull { it.threadId in state.selectedThreadIds }?.category
+            ?: Category.PERSONAL
+        MoveToCategoryDialog(
+            title = "Move ${state.selectedThreadIds.size} conversation(s) to…",
+            initialCategory = initial,
+            onDismiss = { showMoveDialog = false },
+            onConfirm = { cat, applyExisting ->
+                showMoveDialog = false
+                onMoveSelected(cat, applyExisting)
+            }
+        )
+    }
+
+    if (showBulkDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = { Text("Permanently delete?") },
+            text = {
+                Text("Delete ${state.selectedThreadIds.size} selected conversation(s) permanently? This cannot be undone.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showBulkDeleteConfirm = false
+                        onDeleteSelectedNow()
+                    }
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showCleanupConfirm) {
+        AlertDialog(
+            onDismissRequest = { showCleanupConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = { Text("Clean up ${state.selectedFilter.label}?") },
+            text = {
+                Text("This permanently deletes all non-starred messages in unpinned ${state.selectedFilter.label} threads.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showCleanupConfirm = false
+                        onCleanupCategoryNow()
+                    }
+                ) {
+                    Text("Delete permanently", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCleanupConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SelectionActionBar(
+    selectedCount: Int,
+    onClear: () -> Unit,
+    onMarkRead: () -> Unit,
+    onMarkUnread: () -> Unit,
+    onMove: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .height(52.dp)
+            .clip(RoundedCornerShape(28.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onClear) {
+            Icon(Icons.Outlined.Close, contentDescription = "Clear selection")
+        }
+        Text(
+            text = "$selectedCount selected",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(onClick = onMarkRead) {
+            Icon(Icons.Outlined.MarkEmailRead, contentDescription = "Mark read")
+        }
+        IconButton(onClick = onMarkUnread) {
+            Icon(Icons.Outlined.MarkEmailUnread, contentDescription = "Mark unread")
+        }
+        IconButton(onClick = onMove) {
+            Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = "Move to category")
+        }
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete selected")
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeableThreadRow(
+    thread: ThreadSummary,
+    sims: List<SimInfo>,
+    isSelected: Boolean,
+    swipeEnabled: Boolean,
+    onToggleRead: () -> Unit,
+    onSwipeDelete: () -> Unit,
+    onCopyOtp: (String) -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val isDark = LocalExtraColors.current.isDark
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.StartToEnd -> {
+                    onToggleRead()
+                    false
+                }
+                SwipeToDismissBoxValue.EndToStart -> {
+                    onSwipeDelete()
+                    true
+                }
+                SwipeToDismissBoxValue.Settled -> false
+            }
+        }
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = swipeEnabled,
+        enableDismissFromEndToStart = swipeEnabled,
+        backgroundContent = {
+            val direction = dismissState.dismissDirection
+            val bgColor = when (direction) {
+                SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primaryContainer
+                SwipeToDismissBoxValue.EndToStart -> {
+                    if (isDark) SmartSmsColors.DestructiveDark else SmartSmsColors.DestructiveLight
+                }
+                SwipeToDismissBoxValue.Settled -> Color.Transparent
+            }
+            val alignment = when (direction) {
+                SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
+                else -> Alignment.CenterEnd
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(bgColor)
+                    .padding(horizontal = 24.dp),
+                contentAlignment = alignment
+            ) {
+                when (direction) {
+                    SwipeToDismissBoxValue.StartToEnd -> Icon(
+                        imageVector = if (thread.unreadCount > 0) {
+                            Icons.Outlined.MarkEmailRead
+                        } else {
+                            Icons.Outlined.MarkEmailUnread
+                        },
+                        contentDescription = "Toggle read",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    SwipeToDismissBoxValue.EndToStart -> Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = "Delete",
+                        tint = Color.White
+                    )
+                    SwipeToDismissBoxValue.Settled -> Unit
+                }
+            }
+        },
+        content = {
+            ThreadRow(
+                thread = thread,
+                sims = sims,
+                isSelected = isSelected,
+                onCopyOtp = onCopyOtp,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+        }
+    )
 }
 
 @Composable
@@ -306,11 +654,15 @@ private fun CategoryPill(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ThreadRow(
     thread: ThreadSummary,
     sims: List<SimInfo>,
-    onClick: () -> Unit
+    isSelected: Boolean,
+    onCopyOtp: (String) -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val isUnread = thread.unreadCount > 0
     val simLabel = if (sims.size > 1 && thread.preferredSubId > 0) {
@@ -318,13 +670,22 @@ private fun ThreadRow(
     } else {
         null
     }
+    val rowBg = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+    } else {
+        MaterialTheme.colorScheme.background
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .background(rowBg)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(horizontal = 16.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.Top
     ) {
         MonogramAvatar(
             displayName = thread.displayName,
@@ -393,6 +754,13 @@ private fun ThreadRow(
                             .background(MaterialTheme.colorScheme.primary)
                     )
                 }
+            }
+            if (!thread.lastOtpCode.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OtpCopyChip(
+                    code = thread.lastOtpCode,
+                    onCopy = { onCopyOtp(thread.lastOtpCode) }
+                )
             }
         }
     }

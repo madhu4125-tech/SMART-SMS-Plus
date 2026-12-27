@@ -7,8 +7,11 @@ import android.provider.Telephony
 import androidx.core.content.ContextCompat
 import com.smartsmsplus.data.db.MessageDao
 import com.smartsmsplus.data.db.MessageEntity
+import com.smartsmsplus.data.db.RuleDao
 import com.smartsmsplus.data.db.ThreadDao
 import com.smartsmsplus.data.db.ThreadEntity
+import com.smartsmsplus.domain.categorizer.BlockedKeywordRule
+import com.smartsmsplus.domain.categorizer.RuleEngine
 import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.DeliveryStatus
 import com.smartsmsplus.domain.model.DisplayFormatters
@@ -24,7 +27,9 @@ class TelephonySmsSync(
     private val context: Context,
     private val threadDao: ThreadDao,
     private val messageDao: MessageDao,
-    private val contactResolver: ContactResolver
+    private val ruleDao: RuleDao,
+    private val contactResolver: ContactResolver,
+    private val ruleEngine: RuleEngine
 ) {
     private val _syncState = MutableStateFlow(SyncState())
     val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
@@ -36,8 +41,9 @@ class TelephonySmsSync(
         ) == PackageManager.PERMISSION_GRANTED
 
     /**
-     * Imports SMS messages from Telephony.Sms in batches of 500 on Dispatchers.IO.
-     * Milestone 1 assigns a baseline category (Personal) until Milestone 2 plugs in RuleEngine.
+     * Imports SMS messages from Telephony.Sms in batches of 500 on Dispatchers.IO,
+     * applying the hybrid RuleEngine (manual overrides, blocked keywords + safety lift,
+     * OTP extraction, transactions, saved contacts, promos, DLT hints).
      */
     suspend fun syncInbox(forceFull: Boolean = false) = withContext(Dispatchers.IO) {
         if (!hasReadSmsPermission()) return@withContext
@@ -59,8 +65,13 @@ class TelephonySmsSync(
             Telephony.Sms.SUBSCRIPTION_ID
         )
 
+        val manualOverrides = ruleDao.getAllSenderRules()
+            .associate { it.normalizedSender to Category.fromStored(it.category) }
+        val blockedKeywords = ruleDao.getAllBlockedKeywords()
+            .map { BlockedKeywordRule(it.keyword, it.isRegex) }
         val existingThreads = mutableMapOf<Long, ThreadEntity>()
         val existingStarred = messageDao.getStarredIds().toHashSet()
+        val recentOtpCutoff = System.currentTimeMillis() - RECENT_OTP_WINDOW_MS
 
         val cursor = runCatching {
             context.contentResolver.query(
@@ -119,7 +130,22 @@ class TelephonySmsSync(
                     else -> DeliveryStatus.NONE
                 }
 
-                val baseCategory = Category.PERSONAL.name
+                val currentThread = existingThreads[threadId] ?: threadDao.getById(threadId)
+                val isSavedContact = contactResolver.isSavedContact(address)
+                val result = ruleEngine.categorize(
+                    rawAddress = address,
+                    body = body,
+                    isSavedContact = isSavedContact,
+                    manualOverrides = manualOverrides,
+                    blockedKeywords = blockedKeywords
+                )
+
+                val messageCategory = if (direction == SmsDirection.OUTGOING && currentThread != null) {
+                    currentThread.category
+                } else {
+                    result.category.name
+                }
+
                 val message = MessageEntity(
                     smsId = smsId,
                     threadId = threadId,
@@ -131,17 +157,25 @@ class TelephonySmsSync(
                     isRead = isRead,
                     isStarred = smsId in existingStarred,
                     subId = subId,
-                    category = baseCategory,
-                    otpCode = null,
-                    matchReason = "Imported (Milestone 1)"
+                    category = messageCategory,
+                    otpCode = if (direction == SmsDirection.INCOMING) result.otpCode else null,
+                    matchReason = if (direction == SmsDirection.OUTGOING) "Outgoing" else result.matchReason
                 )
                 msgBatch.add(message)
 
-                val currentThread = existingThreads[threadId] ?: threadDao.getById(threadId)
                 val displayName = currentThread?.displayName
                     ?: contactResolver.resolveDisplayName(address)
                 val unreadDelta = if (!isRead && direction == SmsDirection.INCOMING) 1 else 0
                 val isNewer = currentThread == null || timestamp >= currentThread.lastMessageAt
+                val newRecentOtp = if (
+                    direction == SmsDirection.INCOMING &&
+                    result.otpCode != null &&
+                    timestamp >= recentOtpCutoff
+                ) {
+                    result.otpCode
+                } else {
+                    currentThread?.lastOtpCode
+                }
 
                 existingThreads[threadId] = ThreadEntity(
                     threadId = threadId,
@@ -149,13 +183,13 @@ class TelephonySmsSync(
                     normalizedSender = currentThread?.normalizedSender
                         ?: DisplayFormatters.normalizeSenderKey(address),
                     displayName = displayName,
-                    category = if (isNewer) baseCategory else currentThread!!.category,
+                    category = if (isNewer) messageCategory else currentThread!!.category,
                     snippet = if (isNewer) body.replace('\n', ' ').trim() else currentThread!!.snippet,
                     lastMessageAt = if (isNewer) timestamp else currentThread!!.lastMessageAt,
                     unreadCount = (currentThread?.unreadCount ?: 0) + unreadDelta,
                     isPinned = currentThread?.isPinned ?: false,
                     preferredSubId = if (subId > 0) subId else (currentThread?.preferredSubId ?: -1),
-                    lastOtpCode = currentThread?.lastOtpCode
+                    lastOtpCode = newRecentOtp
                 )
 
                 processed++
@@ -197,5 +231,6 @@ class TelephonySmsSync(
 
     companion object {
         const val BATCH_SIZE = 500
+        const val RECENT_OTP_WINDOW_MS = 24L * 60L * 60L * 1000L
     }
 }

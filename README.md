@@ -15,7 +15,7 @@ A simple, privacy-first personal SMS app for Android inspired by Microsoft SMS O
 
 ## Milestones
 - [x] **Milestone 1:** Project scaffold, AMOLED Black / Light theme, 2-step onboarding checklist, batched `Telephony.Sms` → Room sync, basic send/receive, CI & release signing workflows.
-- [ ] **Milestone 2:** Hybrid categorization engine (DLT suffix hints, OTP/Transaction rules, `matchReason`), swipe actions with Undo, multi-select & bulk actions, inline OTP copy chips, partial `Select text` copy, 1-tap manual override.
+- [x] **Milestone 2:** Hybrid categorization engine (DLT suffix hints, OTP/Transaction rules, `matchReason`), swipe actions with Undo, multi-select & bulk actions, inline OTP copy chips, partial `Select text` copy, 1-tap manual override.
 - [ ] **Milestone 3:** Per-category notification channels (silent Promo/Spam), OTP hero notification actions, WorkManager permanent auto-cleanup (star/pin exempt).
 - [ ] **Milestone 4:** FTS4 search, Starred view, Rules & Blocked Keywords editor, SAF JSON rule backup/restore, built-in GitHub Releases in-place updater.
 
@@ -30,8 +30,8 @@ To support **in-place updates** without uninstalling, generate one permanent key
    ```
 2. Download `smartsmsplus-release.jks` via Cloud Shell's **⋮ → Download** menu and back it up safely with its passwords in your password manager (Cloud Shell removes inactive home directories after ~120 days).
 3. In this repo, open **Settings → Secrets and variables → Actions** and add:
-   - `SIGNING_KEYSTORE_BASE64` — the single-line output of `base64 -w 0`
-   - `SIGNING_KEYSTORE_PASSWORD` — your keystore password
-   - `SIGNING_KEY_ALIAS` — `smartsmsplus`
-   - `SIGNING_KEY_PASSWORD` — your key password
+   - `KEYSTORE_BASE64` — the single-line output of `base64 -w 0`
+   - `KEYSTORE_PASSWORD` — your keystore password
+   - `KEY_ALIAS` — `smartsmsplus`
+   - `KEY_PASSWORD` — your key password
 4. Push any `v*` tag (e.g. `v0.1.0`) to automatically build and publish a signed `SMART-SMS-Plus.apk` + `.sha256` on **GitHub Releases**.

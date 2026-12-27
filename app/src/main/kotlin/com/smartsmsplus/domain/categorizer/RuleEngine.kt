@@ -1,0 +1,226 @@
+package com.smartsmsplus.domain.categorizer
+
+import com.smartsmsplus.domain.model.Category
+import com.smartsmsplus.domain.model.DisplayFormatters
+
+data class CategorizationResult(
+    val category: Category,
+    val otpCode: String?,
+    val matchReason: String
+)
+
+data class BlockedKeywordRule(
+    val keyword: String,
+    val isRegex: Boolean = false
+)
+
+enum class DltSuffixHint(val suffix: String, val category: Category, val label: String) {
+    PROMOTIONAL("P", Category.PROMOTIONS, "Promotional"),
+    TRANSACTIONAL("T", Category.TRANSACTIONS, "Transactional"),
+    SERVICE("S", Category.PERSONAL, "Service"),
+    GOVERNMENT("G", Category.PERSONAL, "Government");
+
+    companion object {
+        private val suffixRegex = Regex("^[A-Za-z]{2}-[A-Za-z0-9]+-([PTSGptsg])$")
+
+        fun parse(rawAddress: String): DltSuffixHint? {
+            val match = suffixRegex.matchEntire(rawAddress.trim()) ?: return null
+            val letter = match.groupValues[1].uppercase()
+            return entries.firstOrNull { it.suffix == letter }
+        }
+    }
+}
+
+/**
+ * Deterministic, transparent hybrid categorization engine following design_spec.md Section 3:
+ * 1. Manual sender override (unconditional)
+ * 2. Blocked keyword match (with OTP/Transaction safety lift)
+ * 3. OTP rule match (+ code extraction)
+ * 4. Transaction rule match (with OTP & pre-approved loan promo guards)
+ * 5. Saved contact / numeric phone number -> Personal (unless strong promo cues)
+ * 6. Promotional keywords -> Promotions
+ * 7. India DLT suffix hint (-P, -T, -S, -G)
+ * 8. Fallback: numeric -> Personal, alphanumeric -> Promotions
+ */
+class RuleEngine {
+
+    private val transactionVerbRegex = Regex(
+        """\b(?:debited|credited|spent|paid|received|withdrawn|deposited|transferred|sent|charged|purchase|txn|transaction|upi|neft|imps|rtgs|atm|autopay|mandate|a/c|acct|account)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val currencyAmountRegex = Regex(
+        """(?:₹|\bINR\b|\bRs\.?|\bUSD\b|\$|\bEUR\b|€)\s*[\d,]+(?:\.\d{1,2})?|[\d,]+(?:\.\d{1,2})?\s*(?:\bINR\b|\bRs\.?)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val transactionPromoGuardRegex = Regex(
+        """\b(?:pre[\s-]?approved|instant\s+loan|apply\s+now|eligible\s+for|get\s+a\s+loan|personal\s+loan\s+of|credit\s+card\s+limit\s+offer|zero\s+processing\s+fee|hurry|limited\s+time\s+offer|t&c\s+apply|cashback\s+up\s+to|win\s+up\s+to)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val strongPromoRegex = Regex(
+        """(?:\b\d{1,2}%\s*off\b|\bflat\s+(?:rs\.?|inr|₹)?\s*\d+|\bcashback\b|\bsale\b|\bdiscount\b|\bbogo\b|\bcoupon\b|\bpromo\s*code\b|\buse\s+code\b|\bshop\s+now\b|\border\s+now\b|\bbook\s+now\b|\blimited\s+time\b|\bunsubscribe\b|\bopt\s*out\b|\bt&c\b|\bexclusive\s+offer\b|\bfree\s+delivery\b)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun categorize(
+        rawAddress: String,
+        body: String,
+        isSavedContact: Boolean,
+        manualOverrides: Map<String, Category>,
+        blockedKeywords: List<BlockedKeywordRule>
+    ): CategorizationResult {
+        val normalizedSender = DisplayFormatters.normalizeSenderKey(rawAddress)
+        val otpCode = OtpExtractor.extract(body)
+        val isRealTransaction = matchesTransaction(body, otpCode != null)
+
+        // 1. Manual sender override always wins unconditionally.
+        manualOverrides[normalizedSender]?.let { overrideCategory ->
+            return CategorizationResult(
+                category = overrideCategory,
+                otpCode = otpCode,
+                matchReason = "Matched: Manual rule ($normalizedSender → ${overrideCategory.displayName})"
+            )
+        }
+
+        // 2. Blocked keywords — with safety lift for genuine OTPs or transactions.
+        val blockedMatch = findBlockedMatch(rawAddress, body, blockedKeywords)
+        if (blockedMatch != null) {
+            if (otpCode != null) {
+                return CategorizationResult(
+                    category = Category.OTP,
+                    otpCode = otpCode,
+                    matchReason = "Matched: OTP safety lift (overrode blocked keyword)"
+                )
+            }
+            if (isRealTransaction) {
+                return CategorizationResult(
+                    category = Category.TRANSACTIONS,
+                    otpCode = null,
+                    matchReason = "Matched: Transaction safety lift (overrode blocked keyword)"
+                )
+            }
+            return CategorizationResult(
+                category = Category.SPAM,
+                otpCode = null,
+                matchReason = "Matched: Blocked keyword ($blockedMatch)"
+            )
+        }
+
+        // 3. OTP rule match.
+        if (otpCode != null) {
+            return CategorizationResult(
+                category = Category.OTP,
+                otpCode = otpCode,
+                matchReason = "Matched: OTP rule"
+            )
+        }
+
+        // 4. Transaction rule match.
+        if (isRealTransaction) {
+            return CategorizationResult(
+                category = Category.TRANSACTIONS,
+                otpCode = null,
+                matchReason = "Matched: Transaction rule"
+            )
+        }
+
+        val isNumeric = looksNumericAddress(rawAddress)
+        val hasPromoCues = strongPromoRegex.containsMatchIn(body)
+
+        // 5. Known contact or standard numeric sender.
+        if (isSavedContact) {
+            return if (hasPromoCues) {
+                CategorizationResult(
+                    category = Category.PROMOTIONS,
+                    otpCode = null,
+                    matchReason = "Matched: Promotional keywords"
+                )
+            } else {
+                CategorizationResult(
+                    category = Category.PERSONAL,
+                    otpCode = null,
+                    matchReason = "Matched: Saved contact"
+                )
+            }
+        }
+
+        if (isNumeric) {
+            return if (hasPromoCues) {
+                CategorizationResult(
+                    category = Category.PROMOTIONS,
+                    otpCode = null,
+                    matchReason = "Matched: Promotional keywords"
+                )
+            } else {
+                CategorizationResult(
+                    category = Category.PERSONAL,
+                    otpCode = null,
+                    matchReason = "Matched: Phone number sender"
+                )
+            }
+        }
+
+        // 6. Strong promotional keywords from non-numeric senders.
+        if (hasPromoCues) {
+            return CategorizationResult(
+                category = Category.PROMOTIONS,
+                otpCode = null,
+                matchReason = "Matched: Promotional keywords"
+            )
+        }
+
+        // 7. India DLT suffix hint tie-breaker (-P, -T, -S, -G).
+        DltSuffixHint.parse(rawAddress)?.let { hint ->
+            return CategorizationResult(
+                category = hint.category,
+                otpCode = null,
+                matchReason = "Matched: DLT suffix (-${hint.suffix} ${hint.label})"
+            )
+        }
+
+        // 8. Safe fallback.
+        return CategorizationResult(
+            category = Category.PROMOTIONS,
+            otpCode = null,
+            matchReason = "Fallback: Alphanumeric sender"
+        )
+    }
+
+    private fun matchesTransaction(body: String, hasOtp: Boolean): Boolean {
+        if (hasOtp) return false
+        if (transactionPromoGuardRegex.containsMatchIn(body)) return false
+        return transactionVerbRegex.containsMatchIn(body) && currencyAmountRegex.containsMatchIn(body)
+    }
+
+    private fun findBlockedMatch(
+        rawAddress: String,
+        body: String,
+        blockedKeywords: List<BlockedKeywordRule>
+    ): String? {
+        for (rule in blockedKeywords) {
+            val pattern = rule.keyword.trim()
+            if (pattern.isEmpty()) continue
+            val matched = if (rule.isRegex) {
+                runCatching {
+                    val regex = Regex(pattern, RegexOption.IGNORE_CASE)
+                    regex.containsMatchIn(body) || regex.containsMatchIn(rawAddress)
+                }.getOrDefault(false)
+            } else {
+                body.contains(pattern, ignoreCase = true) ||
+                    rawAddress.contains(pattern, ignoreCase = true)
+            }
+            if (matched) return pattern
+        }
+        return null
+    }
+
+    companion object {
+        fun looksNumericAddress(rawAddress: String): Boolean {
+            val trimmed = rawAddress.trim()
+            val digits = trimmed.count { it.isDigit() }
+            return digits >= 7 && trimmed.all { it.isDigit() || it in "+- ()" }
+        }
+    }
+}

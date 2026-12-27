@@ -3,14 +3,18 @@ package com.smartsmsplus.ui.inbox
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.smartsmsplus.data.repository.SmsRepository
+import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.InboxFilter
 import com.smartsmsplus.domain.model.SimInfo
 import com.smartsmsplus.domain.model.SyncState
 import com.smartsmsplus.domain.model.ThreadSummary
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -21,6 +25,8 @@ data class InboxUiState(
     val unreadOnly: Boolean = false,
     val threads: List<ThreadSummary> = emptyList(),
     val unreadCounts: Map<InboxFilter, Int> = emptyMap(),
+    val selectedThreadIds: Set<Long> = emptySet(),
+    val pendingDeleteIds: Set<Long> = emptySet(),
     val activeSims: List<SimInfo> = emptyList(),
     val syncState: SyncState = SyncState()
 )
@@ -31,7 +37,12 @@ class InboxViewModel(
 ) : ViewModel() {
     private val selectedFilter = MutableStateFlow(InboxFilter.ALL)
     private val unreadOnly = MutableStateFlow(false)
+    private val selectedThreadIds = MutableStateFlow<Set<Long>>(emptySet())
+    private val pendingDeleteIds = MutableStateFlow<Set<Long>>(emptySet())
     private val activeSims = MutableStateFlow(repository.getActiveSims())
+
+    private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val toastMessage: SharedFlow<String> = _toastMessage.asSharedFlow()
 
     private val allThreadsFlow = repository.observeThreads(InboxFilter.ALL)
     private val filteredThreadsFlow = selectedFilter.flatMapLatest { filter ->
@@ -44,7 +55,9 @@ class InboxViewModel(
         filteredThreadsFlow,
         allThreadsFlow,
         repository.syncState,
-        activeSims
+        activeSims,
+        selectedThreadIds,
+        pendingDeleteIds
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val filter = values[0] as InboxFilter
@@ -56,18 +69,28 @@ class InboxViewModel(
         val sync = values[4] as SyncState
         @Suppress("UNCHECKED_CAST")
         val sims = values[5] as List<SimInfo>
+        @Suppress("UNCHECKED_CAST")
+        val selected = values[6] as Set<Long>
+        @Suppress("UNCHECKED_CAST")
+        val pendingDeletes = values[7] as Set<Long>
 
         val counts = mutableMapOf<InboxFilter, Int>()
-        counts[InboxFilter.ALL] = all.count { it.unreadCount > 0 }
+        counts[InboxFilter.ALL] = all.count { it.unreadCount > 0 && it.threadId !in pendingDeletes }
         InboxFilter.entries.filter { it.category != null }.forEach { pill ->
-            counts[pill] = all.count { it.category == pill.category && it.unreadCount > 0 }
+            counts[pill] = all.count {
+                it.category == pill.category && it.unreadCount > 0 && it.threadId !in pendingDeletes
+            }
         }
+
+        val cleanedVisible = visible.filter { it.threadId !in pendingDeletes }
 
         InboxUiState(
             selectedFilter = filter,
             unreadOnly = onlyUnread,
-            threads = if (onlyUnread) visible.filter { it.unreadCount > 0 } else visible,
+            threads = if (onlyUnread) cleanedVisible.filter { it.unreadCount > 0 } else cleanedVisible,
             unreadCounts = counts,
+            selectedThreadIds = selected,
+            pendingDeleteIds = pendingDeletes,
             activeSims = sims,
             syncState = sync
         )
@@ -79,10 +102,117 @@ class InboxViewModel(
 
     fun selectFilter(filter: InboxFilter) {
         selectedFilter.value = filter
+        selectedThreadIds.value = emptySet()
     }
 
     fun toggleUnreadOnly() {
         unreadOnly.value = !unreadOnly.value
+    }
+
+    fun toggleSelectThread(threadId: Long) {
+        val current = selectedThreadIds.value
+        selectedThreadIds.value = if (threadId in current) current - threadId else current + threadId
+    }
+
+    fun clearSelection() {
+        selectedThreadIds.value = emptySet()
+    }
+
+    fun toggleThreadRead(thread: ThreadSummary) {
+        viewModelScope.launch {
+            repository.markThreadRead(thread.threadId, isRead = thread.unreadCount > 0)
+        }
+    }
+
+    fun markSelectedRead(isRead: Boolean) {
+        val ids = selectedThreadIds.value
+        if (ids.isEmpty()) return
+        selectedThreadIds.value = emptySet()
+        viewModelScope.launch {
+            repository.markThreadsRead(ids, isRead)
+        }
+    }
+
+    fun markCurrentTabRead() {
+        val filter = selectedFilter.value
+        viewModelScope.launch {
+            repository.markFilterRead(filter)
+            _toastMessage.tryEmit("Marked all read in ${filter.label}")
+        }
+    }
+
+    fun moveSelectedThreads(category: Category, applyToExisting: Boolean) {
+        val ids = selectedThreadIds.value
+        if (ids.isEmpty()) return
+        val targets = uiState.value.threads.filter { it.threadId in ids }
+        selectedThreadIds.value = emptySet()
+        viewModelScope.launch {
+            targets.groupBy { it.normalizedSender }.forEach { (sender, threads) ->
+                repository.overrideSenderCategory(
+                    normalizedSender = sender,
+                    category = category,
+                    applyToExisting = applyToExisting,
+                    fallbackThreadIds = threads.map { it.threadId }
+                )
+            }
+            _toastMessage.tryEmit("Moved ${targets.size} to ${category.displayName}")
+        }
+    }
+
+    fun stageDelete(threadId: Long) {
+        pendingDeleteIds.value = pendingDeleteIds.value + threadId
+    }
+
+    fun undoDelete(threadId: Long) {
+        pendingDeleteIds.value = pendingDeleteIds.value - threadId
+    }
+
+    fun commitPendingDelete(threadId: Long) {
+        if (threadId !in pendingDeleteIds.value) return
+        pendingDeleteIds.value = pendingDeleteIds.value - threadId
+        viewModelScope.launch {
+            repository.deleteThreadsPermanently(listOf(threadId)).onFailure { err ->
+                _toastMessage.tryEmit(err.message ?: "Could not delete thread")
+            }
+        }
+    }
+
+    fun flushAllPendingDeletes() {
+        val ids = pendingDeleteIds.value.toList()
+        if (ids.isEmpty()) return
+        pendingDeleteIds.value = emptySet()
+        viewModelScope.launch {
+            repository.deleteThreadsPermanently(ids).onFailure { err ->
+                _toastMessage.tryEmit(err.message ?: "Could not delete thread(s)")
+            }
+        }
+    }
+
+    fun deleteSelectedNow() {
+        val ids = selectedThreadIds.value.toList()
+        if (ids.isEmpty()) return
+        selectedThreadIds.value = emptySet()
+        viewModelScope.launch {
+            repository.deleteThreadsPermanently(ids)
+                .onSuccess { count -> _toastMessage.tryEmit("Deleted $count conversation(s)") }
+                .onFailure { err -> _toastMessage.tryEmit(err.message ?: "Delete failed") }
+        }
+    }
+
+    fun cleanupCurrentCategoryNow() {
+        val cat = selectedFilter.value.category ?: return
+        viewModelScope.launch {
+            repository.cleanupCategoryNow(cat)
+                .onSuccess { count ->
+                    _toastMessage.tryEmit(
+                        if (count == 0) "Nothing to clean up in ${cat.displayName}"
+                        else "Deleted $count message(s) from ${cat.displayName}"
+                    )
+                }
+                .onFailure { err ->
+                    _toastMessage.tryEmit(err.message ?: "Cleanup failed")
+                }
+        }
     }
 
     fun refreshSimsAndSync(forceFull: Boolean = false) {

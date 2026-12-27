@@ -8,6 +8,7 @@ import com.smartsmsplus.data.repository.SmsRepository
 import com.smartsmsplus.data.telephony.ContactResolver
 import com.smartsmsplus.data.telephony.SimManager
 import com.smartsmsplus.data.telephony.TelephonySmsSync
+import com.smartsmsplus.domain.categorizer.RuleEngine
 import com.smartsmsplus.sms.SmsSender
 
 class AppContainer(context: Context) {
@@ -17,12 +18,15 @@ class AppContainer(context: Context) {
     val prefsRepository: PrefsRepository = PrefsRepository(appContext)
     val contactResolver: ContactResolver = ContactResolver(appContext)
     val simManager: SimManager = SimManager(appContext)
+    val ruleEngine: RuleEngine = RuleEngine()
 
     private val smsSync: TelephonySmsSync = TelephonySmsSync(
         context = appContext,
         threadDao = database.threadDao(),
         messageDao = database.messageDao(),
-        contactResolver = contactResolver
+        ruleDao = database.ruleDao(),
+        contactResolver = contactResolver,
+        ruleEngine = ruleEngine
     )
 
     private val smsSender: SmsSender = SmsSender(
@@ -34,8 +38,10 @@ class AppContainer(context: Context) {
     )
 
     val smsRepository: SmsRepository = SmsRepository(
+        context = appContext,
         threadDao = database.threadDao(),
         messageDao = database.messageDao(),
+        ruleDao = database.ruleDao(),
         smsSync = smsSync,
         simManager = simManager,
         smsSender = smsSender

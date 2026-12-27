@@ -98,6 +98,7 @@ class MainActivity : ComponentActivity() {
                     composable("inbox") {
                         InboxScreen(
                             state = inboxState,
+                            toastFlow = inboxViewModel.toastMessage,
                             isDefaultSms = isDefaultSms,
                             hasNotifications = hasNotifications,
                             onRequestDefaultSms = {
@@ -123,6 +124,18 @@ class MainActivity : ComponentActivity() {
                             onOpenThread = { threadId ->
                                 navController.navigate("conversation/$threadId")
                             },
+                            onToggleSelectThread = inboxViewModel::toggleSelectThread,
+                            onClearSelection = inboxViewModel::clearSelection,
+                            onToggleThreadRead = inboxViewModel::toggleThreadRead,
+                            onMarkSelectedRead = inboxViewModel::markSelectedRead,
+                            onMarkCurrentTabRead = inboxViewModel::markCurrentTabRead,
+                            onMoveSelected = inboxViewModel::moveSelectedThreads,
+                            onStageDelete = inboxViewModel::stageDelete,
+                            onUndoDelete = inboxViewModel::undoDelete,
+                            onCommitPendingDelete = inboxViewModel::commitPendingDelete,
+                            onFlushPendingDeletes = inboxViewModel::flushAllPendingDeletes,
+                            onDeleteSelectedNow = inboxViewModel::deleteSelectedNow,
+                            onCleanupCategoryNow = inboxViewModel::cleanupCurrentCategoryNow,
                             onNewMessage = {
                                 navController.navigate("new_message")
                             },
@@ -148,8 +161,12 @@ class MainActivity : ComponentActivity() {
                         val state by vm.uiState.collectAsStateWithLifecycle()
                         ConversationScreen(
                             state = state,
+                            toastFlow = vm.toastMessage,
                             onBack = { navController.popBackStack() },
                             onTogglePin = vm::togglePinned,
+                            onToggleStar = vm::toggleStar,
+                            onDeleteMessage = vm::deleteMessage,
+                            onMoveSenderTo = vm::moveSenderTo,
                             onCycleSim = vm::cycleSim,
                             onSend = vm::sendMessage
                         )

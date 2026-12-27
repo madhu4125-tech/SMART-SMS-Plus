@@ -3,12 +3,16 @@ package com.smartsmsplus.ui.conversation
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.smartsmsplus.data.repository.SmsRepository
+import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.SimInfo
 import com.smartsmsplus.domain.model.SmsMessage
 import com.smartsmsplus.domain.model.ThreadSummary
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -28,6 +32,9 @@ class ConversationViewModel(
     private val activeSims = repository.getActiveSims()
     private val selectedSubId = MutableStateFlow(repository.getDefaultSmsSubId())
     private val isSending = MutableStateFlow(false)
+
+    private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val toastMessage: SharedFlow<String> = _toastMessage.asSharedFlow()
 
     val uiState: StateFlow<ConversationUiState> = combine(
         repository.observeThread(threadId),
@@ -73,6 +80,33 @@ class ConversationViewModel(
         val current = uiState.value.thread ?: return
         viewModelScope.launch {
             repository.setThreadPinned(threadId, !current.isPinned)
+        }
+    }
+
+    fun toggleStar(message: SmsMessage) {
+        viewModelScope.launch {
+            repository.setMessageStarred(message.smsId, !message.isStarred)
+        }
+    }
+
+    fun deleteMessage(message: SmsMessage) {
+        viewModelScope.launch {
+            repository.deleteMessagePermanently(message.smsId, message.threadId)
+                .onSuccess { _toastMessage.tryEmit("Message deleted") }
+                .onFailure { err -> _toastMessage.tryEmit(err.message ?: "Delete failed") }
+        }
+    }
+
+    fun moveSenderTo(category: Category, applyToExisting: Boolean) {
+        val thread = uiState.value.thread ?: return
+        viewModelScope.launch {
+            repository.overrideSenderCategory(
+                normalizedSender = thread.normalizedSender,
+                category = category,
+                applyToExisting = applyToExisting,
+                fallbackThreadIds = listOf(thread.threadId)
+            )
+            _toastMessage.tryEmit("Moved to ${category.displayName}")
         }
     }
 

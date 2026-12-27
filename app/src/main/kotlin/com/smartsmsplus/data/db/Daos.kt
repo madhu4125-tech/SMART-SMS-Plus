@@ -25,11 +25,34 @@ interface ThreadDao {
     )
     fun observeByCategory(category: String): Flow<List<ThreadEntity>>
 
+    /**
+     * Keeps mixed conversations intact while ensuring the OTP tab always surfaces
+     * threads containing recent OTP messages so verification codes never get buried.
+     */
+    @Query(
+        """
+        SELECT DISTINCT t.* FROM threads t
+        LEFT JOIN messages m
+            ON t.threadId = m.threadId
+            AND m.category = 'OTP'
+            AND m.timestamp >= :recentCutoff
+        WHERE t.category = 'OTP' OR m.smsId IS NOT NULL
+        ORDER BY t.isPinned DESC, t.lastMessageAt DESC
+        """
+    )
+    fun observeOtpTab(recentCutoff: Long): Flow<List<ThreadEntity>>
+
     @Query("SELECT * FROM threads WHERE threadId = :threadId LIMIT 1")
     fun observeById(threadId: Long): Flow<ThreadEntity?>
 
     @Query("SELECT * FROM threads WHERE threadId = :threadId LIMIT 1")
     suspend fun getById(threadId: Long): ThreadEntity?
+
+    @Query("SELECT * FROM threads WHERE normalizedSender = :normalizedSender")
+    suspend fun getByNormalizedSender(normalizedSender: String): List<ThreadEntity>
+
+    @Query("SELECT * FROM threads WHERE category = :category AND isPinned = 0")
+    suspend fun getUnpinnedByCategory(category: String): List<ThreadEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(threads: List<ThreadEntity>)
@@ -46,8 +69,23 @@ interface ThreadDao {
     @Query("UPDATE threads SET unreadCount = 0 WHERE threadId = :threadId")
     suspend fun clearUnread(threadId: Long)
 
+    @Query("UPDATE threads SET unreadCount = :unreadCount WHERE threadId = :threadId")
+    suspend fun setUnreadCount(threadId: Long, unreadCount: Int)
+
+    @Query("UPDATE threads SET unreadCount = 0 WHERE category = :category")
+    suspend fun clearUnreadByCategory(category: String)
+
+    @Query("UPDATE threads SET unreadCount = 0")
+    suspend fun clearAllUnread()
+
+    @Query("UPDATE threads SET category = :category WHERE threadId = :threadId")
+    suspend fun updateCategory(threadId: Long, category: String)
+
     @Query("DELETE FROM threads WHERE threadId = :threadId")
     suspend fun deleteById(threadId: Long)
+
+    @Query("DELETE FROM threads WHERE threadId IN (:threadIds)")
+    suspend fun deleteByIds(threadIds: List<Long>)
 
     @Query("SELECT COUNT(*) FROM threads")
     suspend fun count(): Int
@@ -64,8 +102,43 @@ interface MessageDao {
     )
     fun observeForThread(threadId: Long): Flow<List<MessageEntity>>
 
+    @Query("SELECT * FROM messages WHERE threadId = :threadId ORDER BY timestamp DESC, smsId DESC")
+    suspend fun getForThreadDesc(threadId: Long): List<MessageEntity>
+
+    @Query("SELECT * FROM messages WHERE threadId = :threadId ORDER BY timestamp DESC, smsId DESC LIMIT 1")
+    suspend fun getLatestForThread(threadId: Long): MessageEntity?
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM messages
+        WHERE threadId = :threadId AND isRead = 0 AND direction = 1
+        """
+    )
+    suspend fun countUnreadIncoming(threadId: Long): Int
+
+    @Query(
+        """
+        SELECT otpCode FROM messages
+        WHERE threadId = :threadId AND otpCode IS NOT NULL AND timestamp >= :recentCutoff
+        ORDER BY timestamp DESC LIMIT 1
+        """
+    )
+    suspend fun getLatestRecentOtp(threadId: Long, recentCutoff: Long): String?
+
     @Query("SELECT * FROM messages WHERE smsId = :smsId LIMIT 1")
     suspend fun getById(smsId: Long): MessageEntity?
+
+    @Query("SELECT smsId FROM messages WHERE threadId = :threadId")
+    suspend fun getSmsIdsForThread(threadId: Long): List<Long>
+
+    @Query(
+        """
+        SELECT m.smsId FROM messages m
+        INNER JOIN threads t ON m.threadId = t.threadId
+        WHERE m.category = :category AND m.isStarred = 0 AND t.isPinned = 0
+        """
+    )
+    suspend fun getDeletableSmsIdsByCategory(category: String): List<Long>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(messages: List<MessageEntity>)
@@ -79,11 +152,29 @@ interface MessageDao {
     @Query("UPDATE messages SET isRead = :isRead WHERE threadId = :threadId")
     suspend fun setThreadRead(threadId: Long, isRead: Boolean)
 
+    @Query("UPDATE messages SET isRead = 1 WHERE category = :category")
+    suspend fun markCategoryRead(category: String)
+
+    @Query("UPDATE messages SET isRead = 1")
+    suspend fun markAllRead()
+
     @Query("UPDATE messages SET isStarred = :isStarred WHERE smsId = :smsId")
     suspend fun setStarred(smsId: Long, isStarred: Boolean)
 
+    @Query(
+        """
+        UPDATE messages
+        SET category = :category, matchReason = :matchReason
+        WHERE threadId IN (:threadIds)
+        """
+    )
+    suspend fun recategorizeThreads(threadIds: List<Long>, category: String, matchReason: String)
+
     @Query("DELETE FROM messages WHERE smsId = :smsId")
     suspend fun deleteById(smsId: Long)
+
+    @Query("DELETE FROM messages WHERE smsId IN (:smsIds)")
+    suspend fun deleteByIds(smsIds: List<Long>)
 
     @Query("SELECT smsId FROM messages WHERE isStarred = 1")
     suspend fun getStarredIds(): List<Long>
@@ -108,6 +199,9 @@ interface RuleDao {
     @Query("SELECT * FROM sender_rules ORDER BY updatedAt DESC")
     fun observeSenderRules(): Flow<List<SenderRuleEntity>>
 
+    @Query("SELECT * FROM sender_rules")
+    suspend fun getAllSenderRules(): List<SenderRuleEntity>
+
     @Query("SELECT * FROM sender_rules WHERE normalizedSender = :normalizedSender LIMIT 1")
     suspend fun getSenderRule(normalizedSender: String): SenderRuleEntity?
 
@@ -119,6 +213,9 @@ interface RuleDao {
 
     @Query("SELECT * FROM blocked_keywords ORDER BY createdAt DESC")
     fun observeBlockedKeywords(): Flow<List<BlockedKeywordEntity>>
+
+    @Query("SELECT * FROM blocked_keywords")
+    suspend fun getAllBlockedKeywords(): List<BlockedKeywordEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBlockedKeyword(keyword: BlockedKeywordEntity)

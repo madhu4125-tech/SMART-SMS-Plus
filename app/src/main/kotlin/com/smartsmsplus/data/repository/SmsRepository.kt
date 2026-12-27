@@ -1,7 +1,13 @@
 package com.smartsmsplus.data.repository
 
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.provider.Telephony
 import com.smartsmsplus.data.db.MessageDao
 import com.smartsmsplus.data.db.MessageEntity
+import com.smartsmsplus.data.db.RuleDao
+import com.smartsmsplus.data.db.SenderRuleEntity
 import com.smartsmsplus.data.db.ThreadDao
 import com.smartsmsplus.data.db.ThreadEntity
 import com.smartsmsplus.data.telephony.SimManager
@@ -14,14 +20,19 @@ import com.smartsmsplus.domain.model.SmsDirection
 import com.smartsmsplus.domain.model.SmsMessage
 import com.smartsmsplus.domain.model.SyncState
 import com.smartsmsplus.domain.model.ThreadSummary
+import com.smartsmsplus.sms.DefaultSmsHelper
 import com.smartsmsplus.sms.SmsSender
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 class SmsRepository(
+    private val context: Context,
     private val threadDao: ThreadDao,
     private val messageDao: MessageDao,
+    private val ruleDao: RuleDao,
     private val smsSync: TelephonySmsSync,
     private val simManager: SimManager,
     private val smsSender: SmsSender
@@ -29,10 +40,12 @@ class SmsRepository(
     val syncState: StateFlow<SyncState> = smsSync.syncState
 
     fun observeThreads(filter: InboxFilter): Flow<List<ThreadSummary>> {
-        val source = if (filter.category == null) {
-            threadDao.observeAll()
-        } else {
-            threadDao.observeByCategory(filter.category.name)
+        val source = when (filter) {
+            InboxFilter.ALL -> threadDao.observeAll()
+            InboxFilter.OTP -> threadDao.observeOtpTab(
+                System.currentTimeMillis() - TelephonySmsSync.RECENT_OTP_WINDOW_MS
+            )
+            else -> threadDao.observeByCategory(filter.category!!.name)
         }
         return source.map { rows -> rows.map { it.toDomain() } }
     }
@@ -47,9 +60,37 @@ class SmsRepository(
         smsSync.syncInbox(forceFull)
     }
 
-    suspend fun markThreadRead(threadId: Long) {
-        messageDao.setThreadRead(threadId, isRead = true)
-        threadDao.clearUnread(threadId)
+    suspend fun markThreadRead(threadId: Long, isRead: Boolean = true) = withContext(Dispatchers.IO) {
+        messageDao.setThreadRead(threadId, isRead = isRead)
+        val unreadCount = if (isRead) 0 else messageDao.countUnreadIncoming(threadId).coerceAtLeast(1)
+        threadDao.setUnreadCount(threadId, unreadCount)
+        if (DefaultSmsHelper.isDefaultSmsApp(context)) {
+            runCatching {
+                val values = ContentValues().apply {
+                    put(Telephony.Sms.READ, if (isRead) 1 else 0)
+                }
+                context.contentResolver.update(
+                    Telephony.Sms.CONTENT_URI,
+                    values,
+                    "${Telephony.Sms.THREAD_ID} = ?",
+                    arrayOf(threadId.toString())
+                )
+            }
+        }
+    }
+
+    suspend fun markThreadsRead(threadIds: Collection<Long>, isRead: Boolean) {
+        threadIds.forEach { markThreadRead(it, isRead) }
+    }
+
+    suspend fun markFilterRead(filter: InboxFilter) = withContext(Dispatchers.IO) {
+        if (filter.category == null) {
+            messageDao.markAllRead()
+            threadDao.clearAllUnread()
+        } else {
+            messageDao.markCategoryRead(filter.category.name)
+            threadDao.clearUnreadByCategory(filter.category.name)
+        }
     }
 
     suspend fun setThreadPinned(threadId: Long, pinned: Boolean) {
@@ -58,6 +99,140 @@ class SmsRepository(
 
     suspend fun setPreferredSubId(threadId: Long, subId: Int) {
         threadDao.setPreferredSubId(threadId, subId)
+    }
+
+    suspend fun setMessageStarred(smsId: Long, starred: Boolean) {
+        messageDao.setStarred(smsId, starred)
+    }
+
+    /**
+     * Saves a manual sender override rule and optionally recategorizes existing threads/messages.
+     */
+    suspend fun overrideSenderCategory(
+        normalizedSender: String,
+        category: Category,
+        applyToExisting: Boolean,
+        fallbackThreadIds: List<Long> = emptyList()
+    ) = withContext(Dispatchers.IO) {
+        val reason = "Matched: Manual rule ($normalizedSender → ${category.displayName})"
+        ruleDao.upsertSenderRule(
+            SenderRuleEntity(
+                normalizedSender = normalizedSender,
+                category = category.name,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        if (applyToExisting) {
+            val matchedThreadIds = threadDao.getByNormalizedSender(normalizedSender)
+                .map { it.threadId }
+                .ifEmpty { fallbackThreadIds }
+            if (matchedThreadIds.isNotEmpty()) {
+                matchedThreadIds.forEach { threadId ->
+                    threadDao.updateCategory(threadId, category.name)
+                }
+                messageDao.recategorizeThreads(matchedThreadIds, category.name, reason)
+            }
+        } else {
+            fallbackThreadIds.forEach { threadId ->
+                threadDao.updateCategory(threadId, category.name)
+            }
+            if (fallbackThreadIds.isNotEmpty()) {
+                messageDao.recategorizeThreads(fallbackThreadIds, category.name, reason)
+            }
+        }
+    }
+
+    suspend fun deleteThreadsPermanently(threadIds: Collection<Long>): Result<Int> =
+        withContext(Dispatchers.IO) {
+            if (threadIds.isEmpty()) return@withContext Result.success(0)
+            if (!DefaultSmsHelper.isDefaultSmsApp(context)) {
+                return@withContext Result.failure(
+                    IllegalStateException("Set SMART SMS+ as default SMS app to permanently delete messages.")
+                )
+            }
+            val ids = threadIds.toList()
+            ids.forEach { threadId ->
+                runCatching {
+                    context.contentResolver.delete(
+                        Telephony.Sms.CONTENT_URI,
+                        "${Telephony.Sms.THREAD_ID} = ?",
+                        arrayOf(threadId.toString())
+                    )
+                }
+            }
+            threadDao.deleteByIds(ids)
+            Result.success(ids.size)
+        }
+
+    suspend fun deleteMessagePermanently(smsId: Long, threadId: Long): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!DefaultSmsHelper.isDefaultSmsApp(context)) {
+                return@withContext Result.failure(
+                    IllegalStateException("Set SMART SMS+ as default SMS app to permanently delete messages.")
+                )
+            }
+            runCatching {
+                val uri = ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, smsId)
+                context.contentResolver.delete(uri, null, null)
+            }
+            messageDao.deleteById(smsId)
+            recomputeThreadSummary(threadId)
+            Result.success(Unit)
+        }
+
+    /**
+     * Permanently deletes non-starred messages in unpinned threads for Promotions or Spam.
+     */
+    suspend fun cleanupCategoryNow(category: Category): Result<Int> =
+        withContext(Dispatchers.IO) {
+            if (!DefaultSmsHelper.isDefaultSmsApp(context)) {
+                return@withContext Result.failure(
+                    IllegalStateException("Set SMART SMS+ as default SMS app to permanently delete messages.")
+                )
+            }
+            val smsIds = messageDao.getDeletableSmsIdsByCategory(category.name)
+            if (smsIds.isEmpty()) return@withContext Result.success(0)
+
+            val affectedThreads = threadDao.getUnpinnedByCategory(category.name).map { it.threadId }
+            smsIds.chunked(200).forEach { chunk ->
+                val placeholders = chunk.joinToString(",") { "?" }
+                val args = chunk.map { it.toString() }.toTypedArray()
+                runCatching {
+                    context.contentResolver.delete(
+                        Telephony.Sms.CONTENT_URI,
+                        "${Telephony.Sms._ID} IN ($placeholders)",
+                        args
+                    )
+                }
+                messageDao.deleteByIds(chunk)
+            }
+
+            affectedThreads.forEach { recomputeThreadSummary(it) }
+            Result.success(smsIds.size)
+        }
+
+    private suspend fun recomputeThreadSummary(threadId: Long) {
+        val latest = messageDao.getLatestForThread(threadId)
+        if (latest == null) {
+            threadDao.deleteById(threadId)
+            return
+        }
+        val existing = threadDao.getById(threadId) ?: return
+        val unread = messageDao.countUnreadIncoming(threadId)
+        val recentOtp = messageDao.getLatestRecentOtp(
+            threadId,
+            System.currentTimeMillis() - TelephonySmsSync.RECENT_OTP_WINDOW_MS
+        )
+        threadDao.upsert(
+            existing.copy(
+                rawAddress = latest.address,
+                category = latest.category,
+                snippet = latest.body.replace('\n', ' ').trim(),
+                lastMessageAt = latest.timestamp,
+                unreadCount = unread,
+                lastOtpCode = recentOtp
+            )
+        )
     }
 
     suspend fun sendSms(recipient: String, body: String, subId: Int): Result<Long> =

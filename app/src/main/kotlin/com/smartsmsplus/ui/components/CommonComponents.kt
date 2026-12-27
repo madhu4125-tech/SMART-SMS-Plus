@@ -2,6 +2,7 @@ package com.smartsmsplus.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,21 +17,31 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Sms
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -41,6 +52,7 @@ import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.DisplayFormatters
 import com.smartsmsplus.domain.model.SyncState
 import com.smartsmsplus.ui.theme.LocalExtraColors
+import com.smartsmsplus.ui.theme.OtpCodeTextStyle
 import com.smartsmsplus.ui.theme.categoryAvatarColors
 
 @Composable
@@ -116,6 +128,106 @@ fun SimBadge(
 }
 
 @Composable
+fun OtpCopyChip(
+    code: String,
+    onCopy: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = LocalExtraColors.current.isDark
+    val otpColors = categoryAvatarColors(Category.OTP, isDark)
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(otpColors.fill)
+            .border(0.75.dp, otpColors.glyph.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+            .clickable(onClick = onCopy)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.ContentCopy,
+            contentDescription = "Copy OTP",
+            tint = otpColors.glyph,
+            modifier = Modifier.size(14.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = "Copy $code",
+            style = OtpCodeTextStyle.copy(fontSize = 13.sp, lineHeight = 16.sp),
+            color = otpColors.glyph
+        )
+    }
+}
+
+@Composable
+fun MoveToCategoryDialog(
+    title: String,
+    initialCategory: Category,
+    showApplyToExisting: Boolean = true,
+    onDismiss: () -> Unit,
+    onConfirm: (category: Category, applyToExisting: Boolean) -> Unit
+) {
+    var selected by remember { mutableStateOf(initialCategory) }
+    var applyToExisting by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = { Text(title) },
+        text = {
+            Column {
+                Category.entries.forEach { cat ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selected = cat }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selected == cat,
+                            onClick = { selected = cat }
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(cat.displayName, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+                if (showApplyToExisting) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { applyToExisting = !applyToExisting },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = applyToExisting,
+                            onCheckedChange = { applyToExisting = it }
+                        )
+                        Text(
+                            text = "Also move existing messages from this sender",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(selected, applyToExisting) }) {
+                Text("Move")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
 fun OnboardingChecklistCard(
     isDefaultSms: Boolean,
     hasNotifications: Boolean,
@@ -185,7 +297,7 @@ fun OnboardingChecklistCard(
 @Composable
 private fun ChecklistRow(
     done: Boolean,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     title: String,
     subtitle: String,
     actionLabel: String,

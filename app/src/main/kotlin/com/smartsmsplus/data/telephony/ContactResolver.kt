@@ -6,11 +6,13 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
+import com.smartsmsplus.domain.categorizer.RuleEngine
 import com.smartsmsplus.domain.model.DisplayFormatters
 import java.util.concurrent.ConcurrentHashMap
 
 class ContactResolver(private val context: Context) {
-    private val cache = ConcurrentHashMap<String, String>()
+    private val nameCache = ConcurrentHashMap<String, String>()
+    private val savedCache = ConcurrentHashMap<String, Boolean>()
 
     fun hasPermission(): Boolean =
         ContextCompat.checkSelfPermission(
@@ -18,46 +20,70 @@ class ContactResolver(private val context: Context) {
             Manifest.permission.READ_CONTACTS
         ) == PackageManager.PERMISSION_GRANTED
 
+    fun isSavedContact(rawAddress: String): Boolean {
+        val trimmed = rawAddress.trim()
+        if (trimmed.isEmpty()) return false
+        savedCache[trimmed]?.let { return it }
+
+        if (!RuleEngine.looksNumericAddress(trimmed) || !hasPermission()) {
+            savedCache[trimmed] = false
+            return false
+        }
+
+        val name = queryContactName(trimmed)
+        val saved = name != null
+        savedCache[trimmed] = saved
+        if (name != null) {
+            nameCache[trimmed] = name
+        }
+        return saved
+    }
+
     fun resolveDisplayName(rawAddress: String): String {
         val trimmed = rawAddress.trim()
         if (trimmed.isEmpty()) return "Unknown"
 
-        cache[trimmed]?.let { return it }
+        nameCache[trimmed]?.let { return it }
 
-        // Only query ContactsContract for phone-like addresses when permission is granted.
-        val looksNumeric = trimmed.any { it.isDigit() } &&
-            trimmed.all { it.isDigit() || it in "+- ()" }
-
-        if (looksNumeric && hasPermission()) {
-            val lookupUri = Uri.withAppendedPath(
-                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
-                Uri.encode(trimmed)
-            )
-            runCatching {
-                context.contentResolver.query(
-                    lookupUri,
-                    arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
-                    null,
-                    null,
-                    null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val name = cursor.getString(0)?.takeIf { it.isNotBlank() }
-                        if (name != null) {
-                            cache[trimmed] = name
-                            return name
-                        }
-                    }
-                }
+        if (RuleEngine.looksNumericAddress(trimmed) && hasPermission()) {
+            val name = queryContactName(trimmed)
+            if (name != null) {
+                nameCache[trimmed] = name
+                savedCache[trimmed] = true
+                return name
             }
+            savedCache[trimmed] = false
         }
 
         val cleaned = DisplayFormatters.cleanSenderDisplay(trimmed)
-        cache[trimmed] = cleaned
+        nameCache[trimmed] = cleaned
         return cleaned
     }
 
+    private fun queryContactName(address: String): String? {
+        val lookupUri = Uri.withAppendedPath(
+            ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+            Uri.encode(address)
+        )
+        return runCatching {
+            context.contentResolver.query(
+                lookupUri,
+                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
     fun clearCache() {
-        cache.clear()
+        nameCache.clear()
+        savedCache.clear()
     }
 }
