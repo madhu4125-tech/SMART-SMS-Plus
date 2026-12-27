@@ -138,25 +138,34 @@ class ConversationViewModel(
                 applyToExisting = applyToExisting,
                 fallbackThreadIds = listOf(thread.threadId)
             )
-            _toastMessage.tryEmit("Moved to ${category.displayName}")
+            _toastMessage.tryEmit(
+                if (applyToExisting) "Moved to ${category.displayName}"
+                else "Saved rule for future messages → ${category.displayName}"
+            )
         }
     }
 
     fun buildReminderDraft(message: SmsMessage): ReminderDraftInput {
         val parsed = reminderRepository.parseForPrefill(message.address, message.body, message.timestamp)
         return when (parsed) {
-            is ReminderParseResult.Booking -> ReminderDraftInput(
-                smsId = message.smsId,
-                threadId = message.threadId,
-                type = parsed.draft.type,
-                title = parsed.draft.title,
-                details = parsed.draft.details,
-                referenceId = parsed.draft.referenceId,
-                location = parsed.draft.location,
-                eventTimeMillis = parsed.draft.eventTimeMillis.takeIf { it > System.currentTimeMillis() - 60 * 60_000L }
-                    ?: defaultTomorrowMillis(),
-                leadMinutes = parsed.draft.type.defaultLeadMinutes
-            )
+            is ReminderParseResult.Booking -> {
+                val parsedIsFuture = parsed.draft.eventTimeMillis > System.currentTimeMillis() - 60 * 60_000L
+                ReminderDraftInput(
+                    smsId = message.smsId,
+                    threadId = message.threadId,
+                    type = parsed.draft.type,
+                    title = parsed.draft.title,
+                    details = parsed.draft.details,
+                    referenceId = parsed.draft.referenceId,
+                    location = parsed.draft.location,
+                    eventTimeMillis = if (parsedIsFuture) parsed.draft.eventTimeMillis else defaultTomorrowMillis(),
+                    leadMinutes = parsed.draft.type.defaultLeadMinutes,
+                    hasExplicitTime = parsedIsFuture && parsed.draft.hasExplicitTime,
+                    hasAmbiguousDate = parsedIsFuture && parsed.draft.hasAmbiguousDate,
+                    ambiguityReason = if (parsedIsFuture) parsed.draft.ambiguityReason else null,
+                    alternateEventTimeMillis = if (parsedIsFuture) parsed.draft.alternateEventTimeMillis else null
+                )
+            }
             else -> {
                 val suggestedType = reminderRepository.suggestType(message.address, message.body)
                 val preview = message.body.replace(Regex("\\s+"), " ").trim().take(80)
@@ -168,7 +177,8 @@ class ConversationViewModel(
                         ?: "${suggestedType.displayName} reminder",
                     details = preview,
                     eventTimeMillis = defaultTomorrowMillis(),
-                    leadMinutes = suggestedType.defaultLeadMinutes
+                    leadMinutes = suggestedType.defaultLeadMinutes,
+                    hasExplicitTime = false
                 )
             }
         }

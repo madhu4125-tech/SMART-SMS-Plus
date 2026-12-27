@@ -7,6 +7,7 @@ import com.smartsmsplus.domain.model.ReminderItem
 import com.smartsmsplus.domain.model.ReminderLeadTime
 import com.smartsmsplus.domain.model.ReminderParseResult
 import com.smartsmsplus.domain.model.ReminderStatus
+import com.smartsmsplus.domain.model.ReminderTimeHints
 import com.smartsmsplus.domain.model.ReminderType
 import com.smartsmsplus.domain.reminder.ReminderParser
 import com.smartsmsplus.reminder.ReminderScheduler
@@ -57,6 +58,16 @@ class ReminderRepository(
 
                 val leadMinutes = draft.type.defaultLeadMinutes
                 val remindAt = ReminderLeadTime.computeRemindAt(draft.eventTimeMillis, leadMinutes)
+                val targetStatus = if (draft.hasAmbiguousDate) {
+                    ReminderStatus.NEEDS_CONFIRMATION
+                } else {
+                    ReminderStatus.ACTIVE
+                }
+                val resolvedDetails = if (draft.hasExplicitTime) {
+                    draft.details
+                } else {
+                    ReminderTimeHints.appendDefaultTimeNote(draft.details)
+                }
 
                 // Deduplicate repeat confirmation SMS carrying the same PNR/booking ID by updating it.
                 val existingByRef = draft.referenceId?.let { ref ->
@@ -69,9 +80,9 @@ class ReminderRepository(
                     reminderDao.updateFields(
                         id = existingByRef.id,
                         type = draft.type.name,
-                        status = ReminderStatus.ACTIVE.name,
+                        status = targetStatus.name,
                         title = draft.title,
-                        details = draft.details,
+                        details = resolvedDetails,
                         referenceId = draft.referenceId,
                         location = draft.location,
                         eventTimeMillis = draft.eventTimeMillis,
@@ -79,8 +90,10 @@ class ReminderRepository(
                         leadMinutes = existingByRef.leadMinutes,
                         notifiedAt = existingByRef.notifiedAt
                     )
-                    if (existingByRef.notifiedAt == null) {
+                    if (targetStatus == ReminderStatus.ACTIVE && existingByRef.notifiedAt == null) {
                         scheduler.schedule(existingByRef.id, effectiveRemindAt)
+                    } else if (targetStatus == ReminderStatus.NEEDS_CONFIRMATION) {
+                        scheduler.cancel(existingByRef.id)
                     }
                     true
                 } else {
@@ -89,9 +102,9 @@ class ReminderRepository(
                             smsId = smsId,
                             threadId = threadId,
                             type = draft.type.name,
-                            status = ReminderStatus.ACTIVE.name,
+                            status = targetStatus.name,
                             title = draft.title,
-                            details = draft.details,
+                            details = resolvedDetails,
                             referenceId = draft.referenceId,
                             location = draft.location,
                             eventTimeMillis = draft.eventTimeMillis,
@@ -102,7 +115,9 @@ class ReminderRepository(
                             notifiedAt = null
                         )
                     )
-                    scheduler.schedule(newId, remindAt)
+                    if (targetStatus == ReminderStatus.ACTIVE) {
+                        scheduler.schedule(newId, remindAt)
+                    }
                     true
                 }
             }

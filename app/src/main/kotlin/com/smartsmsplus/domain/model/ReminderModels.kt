@@ -18,6 +18,7 @@ enum class ReminderType(
 
 enum class ReminderStatus {
     ACTIVE,
+    NEEDS_CONFIRMATION,
     DONE,
     CANCELLED;
 
@@ -25,6 +26,29 @@ enum class ReminderStatus {
         fun fromStored(value: String?): ReminderStatus =
             entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: ACTIVE
     }
+}
+
+object ReminderTimeHints {
+    const val DEFAULT_TIME_NOTE = "Default 9:00 AM"
+
+    fun appendDefaultTimeNote(details: String): String {
+        val trimmed = details.trim()
+        return when {
+            trimmed.contains(DEFAULT_TIME_NOTE, ignoreCase = true) -> trimmed
+            trimmed.isEmpty() -> DEFAULT_TIME_NOTE
+            else -> "$trimmed · $DEFAULT_TIME_NOTE"
+        }
+    }
+
+    fun stripDefaultTimeNote(details: String): String =
+        details
+            .replace(Regex("\\s*·?\\s*Default 9:00 AM\\s*", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("^\\s*·\\s*|\\s*·\\s*$"), "")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+
+    fun hasDefaultTimeNote(details: String): Boolean =
+        details.contains(DEFAULT_TIME_NOTE, ignoreCase = true)
 }
 
 data class ReminderItem(
@@ -52,7 +76,10 @@ data class ParsedReminderDraft(
     val referenceId: String? = null,
     val location: String? = null,
     val eventTimeMillis: Long,
-    val hasExplicitTime: Boolean = true
+    val hasExplicitTime: Boolean = true,
+    val hasAmbiguousDate: Boolean = false,
+    val ambiguityReason: String? = null,
+    val alternateEventTimeMillis: Long? = null
 )
 
 sealed interface ReminderParseResult {

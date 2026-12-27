@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import com.smartsmsplus.domain.model.ReminderItem
 import com.smartsmsplus.domain.model.ReminderLeadTime
 import com.smartsmsplus.domain.model.ReminderStatus
+import com.smartsmsplus.domain.model.ReminderTimeHints
 import com.smartsmsplus.domain.model.ReminderType
 import com.smartsmsplus.ui.theme.LocalExtraColors
 import java.text.DateFormat
@@ -89,7 +90,11 @@ data class ReminderDraftInput(
     val referenceId: String? = null,
     val location: String? = null,
     val eventTimeMillis: Long = defaultTomorrowMillis(),
-    val leadMinutes: Int = type.defaultLeadMinutes
+    val leadMinutes: Int = type.defaultLeadMinutes,
+    val hasExplicitTime: Boolean = false,
+    val hasAmbiguousDate: Boolean = false,
+    val ambiguityReason: String? = null,
+    val alternateEventTimeMillis: Long? = null
 )
 
 fun defaultTomorrowMillis(): Long =
@@ -102,7 +107,8 @@ fun defaultTomorrowMillis(): Long =
     }.timeInMillis
 
 fun isUpcomingReminder(item: ReminderItem, nowMillis: Long): Boolean =
-    item.status == ReminderStatus.ACTIVE && item.eventTimeMillis >= nowMillis - 2 * 60 * 60_000L
+    (item.status == ReminderStatus.ACTIVE || item.status == ReminderStatus.NEEDS_CONFIRMATION) &&
+        item.eventTimeMillis >= nowMillis - 2 * 60 * 60_000L
 
 @Composable
 fun RemindersTabContent(
@@ -321,6 +327,7 @@ private fun ReminderCard(
                             fontWeight = FontWeight.Medium,
                             color = when (item.status) {
                                 ReminderStatus.CANCELLED -> MaterialTheme.colorScheme.error
+                                ReminderStatus.NEEDS_CONFIRMATION -> MaterialTheme.colorScheme.tertiary
                                 ReminderStatus.DONE -> MaterialTheme.colorScheme.onSurfaceVariant
                                 ReminderStatus.ACTIVE -> MaterialTheme.colorScheme.primary
                             }
@@ -336,7 +343,7 @@ private fun ReminderCard(
                         } else {
                             TextDecoration.None
                         },
-                        color = if (isMuted) {
+                        color = if (isMuted && item.status != ReminderStatus.NEEDS_CONFIRMATION) {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         } else {
                             MaterialTheme.colorScheme.onSurface
@@ -353,8 +360,13 @@ private fun ReminderCard(
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
+                        val timeSuffix = if (ReminderTimeHints.hasDefaultTimeNote(item.details)) {
+                            " (default)"
+                        } else {
+                            ""
+                        }
                         Text(
-                            text = dateFormat.format(Date(item.eventTimeMillis)),
+                            text = dateFormat.format(Date(item.eventTimeMillis)) + timeSuffix,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -412,22 +424,28 @@ private fun ReminderCard(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (item.status != ReminderStatus.CANCELLED) {
-                        IconButton(onClick = onToggleDone, modifier = Modifier.size(36.dp)) {
+                        IconButton(
+                            onClick = {
+                                if (item.status == ReminderStatus.NEEDS_CONFIRMATION) onEdit()
+                                else onToggleDone()
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
                             Icon(
                                 imageVector = if (item.status == ReminderStatus.DONE) {
                                     Icons.Outlined.Refresh
                                 } else {
                                     Icons.Outlined.CheckCircle
                                 },
-                                contentDescription = if (item.status == ReminderStatus.DONE) {
-                                    "Restore reminder"
-                                } else {
-                                    "Mark done"
+                                contentDescription = when (item.status) {
+                                    ReminderStatus.DONE -> "Restore reminder"
+                                    ReminderStatus.NEEDS_CONFIRMATION -> "Confirm date and enable reminder"
+                                    else -> "Mark done"
                                 },
-                                tint = if (item.status == ReminderStatus.DONE) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.primary
+                                tint = when (item.status) {
+                                    ReminderStatus.DONE -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    ReminderStatus.NEEDS_CONFIRMATION -> MaterialTheme.colorScheme.tertiary
+                                    else -> MaterialTheme.colorScheme.primary
                                 },
                                 modifier = Modifier.size(19.dp)
                             )
@@ -461,6 +479,7 @@ fun ReminderEditorDialog(
     var location by remember(initial) { mutableStateOf(initial.location.orEmpty()) }
     var eventMillis by remember(initial) { mutableLongStateOf(initial.eventTimeMillis) }
     var leadMinutes by remember(initial) { mutableIntStateOf(initial.leadMinutes) }
+    var hasExplicitTime by remember(initial) { mutableStateOf(initial.hasExplicitTime) }
 
     val dateFormatter = remember { DateFormat.getDateInstance(DateFormat.MEDIUM) }
     val timeFormatter = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
@@ -519,6 +538,31 @@ fun ReminderEditorDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                if (initial.hasAmbiguousDate) {
+                    Text(
+                        text = initial.ambiguityReason ?: "Date may be ambiguous — please confirm before saving.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
+                    initial.alternateEventTimeMillis?.let { altMillis ->
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = eventMillis == initial.eventTimeMillis,
+                                onClick = { eventMillis = initial.eventTimeMillis },
+                                label = { Text(dateFormatter.format(Date(initial.eventTimeMillis))) }
+                            )
+                            FilterChip(
+                                selected = eventMillis == altMillis,
+                                onClick = { eventMillis = altMillis },
+                                label = { Text(dateFormatter.format(Date(altMillis))) }
+                            )
+                        }
+                    }
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SegmentToggleChip(
                         label = dateFormatter.format(Date(eventMillis)),
@@ -552,6 +596,7 @@ fun ReminderEditorDialog(
                                     cal.set(Calendar.SECOND, 0)
                                     cal.set(Calendar.MILLISECOND, 0)
                                     eventMillis = cal.timeInMillis
+                                    hasExplicitTime = true
                                 },
                                 cal.get(Calendar.HOUR_OF_DAY),
                                 cal.get(Calendar.MINUTE),
@@ -560,6 +605,20 @@ fun ReminderEditorDialog(
                         }
                     )
                 }
+
+                Text(
+                    text = if (hasExplicitTime) {
+                        "Time confirmed"
+                    } else {
+                        "Default 9:00 AM — tap time to adjust"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (hasExplicitTime) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.tertiary
+                    }
+                )
 
                 Text(
                     text = "Notify before event",
@@ -583,19 +642,26 @@ fun ReminderEditorDialog(
         confirmButton = {
             TextButton(
                 onClick = {
+                    val cleanedDetails = if (hasExplicitTime) {
+                        ReminderTimeHints.stripDefaultTimeNote(details)
+                    } else {
+                        ReminderTimeHints.appendDefaultTimeNote(details)
+                    }
                     onSave(
                         initial.copy(
                             type = type,
                             title = title.trim().ifEmpty { "${type.displayName} reminder" },
-                            details = details.trim(),
+                            details = cleanedDetails,
                             location = location.trim().takeIf { it.isNotEmpty() },
                             eventTimeMillis = eventMillis,
-                            leadMinutes = leadMinutes
+                            leadMinutes = leadMinutes,
+                            hasExplicitTime = hasExplicitTime,
+                            hasAmbiguousDate = false
                         )
                     )
                 }
             ) {
-                Text("Save")
+                Text(if (initial.hasAmbiguousDate) "Confirm & Save" else "Save")
             }
         },
         dismissButton = {
@@ -640,6 +706,7 @@ private fun reminderVisualStyle(
 private fun formatRelativeBadge(item: ReminderItem, nowMillis: Long): String {
     if (item.status == ReminderStatus.CANCELLED) return "Cancelled"
     if (item.status == ReminderStatus.DONE) return "Done"
+    if (item.status == ReminderStatus.NEEDS_CONFIRMATION) return "Confirm date"
 
     val diffMinutes = (item.eventTimeMillis - nowMillis) / 60_000L
     return when {

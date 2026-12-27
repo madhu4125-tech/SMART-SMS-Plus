@@ -125,7 +125,17 @@ class ReminderParser {
 
     private data class DateTimeCandidate(
         val millis: Long,
-        val hasExplicitTime: Boolean
+        val hasExplicitTime: Boolean,
+        val hasAmbiguousDate: Boolean = false,
+        val ambiguityReason: String? = null,
+        val alternateEventTimeMillis: Long? = null
+    )
+
+    private data class ParsedDateCandidate(
+        val date: LocalDate,
+        val isAmbiguous: Boolean = false,
+        val reason: String? = null,
+        val alternateDate: LocalDate? = null
     )
 
     private fun extractEventDateTime(
@@ -148,28 +158,49 @@ class ReminderParser {
         }
 
         val dateFromAnchor = anchorSlice?.let { parseFirstDate(it, referenceDate) }
-        val chosenDate = dateFromAnchor ?: parseFirstDate(body, referenceDate) ?: return null
+        val chosenDateCandidate = dateFromAnchor ?: parseFirstDate(body, referenceDate) ?: return null
+
+        val distinctBodyDates = collectDistinctDates(body, referenceDate)
+        val hasUnanchoredMultipleDates = dateFromAnchor == null && distinctBodyDates.size > 1
+        val isAmbiguous = chosenDateCandidate.isAmbiguous || hasUnanchoredMultipleDates
+        val reason = when {
+            chosenDateCandidate.reason != null -> chosenDateCandidate.reason
+            hasUnanchoredMultipleDates -> "Multiple dates found in message — please confirm"
+            else -> null
+        }
 
         val timeFromAnchor = anchorSlice?.let { parseFirstTime(it) }
         val timeFromBody = parseFirstTime(body)
         val chosenTime = timeFromAnchor ?: timeFromBody
         val effectiveTime = chosenTime ?: LocalTime.of(9, 0)
 
-        val dateTime = LocalDateTime.of(chosenDate, effectiveTime)
+        val dateTime = LocalDateTime.of(chosenDateCandidate.date, effectiveTime)
         val millis = dateTime.atZone(zoneId).toInstant().toEpochMilli()
+        val alternateMillis = chosenDateCandidate.alternateDate?.let { alt ->
+            LocalDateTime.of(alt, effectiveTime).atZone(zoneId).toInstant().toEpochMilli()
+        } ?: if (hasUnanchoredMultipleDates) {
+            distinctBodyDates.firstOrNull { it != chosenDateCandidate.date }?.let { alt ->
+                LocalDateTime.of(alt, effectiveTime).atZone(zoneId).toInstant().toEpochMilli()
+            }
+        } else {
+            null
+        }
         return DateTimeCandidate(
             millis = millis,
-            hasExplicitTime = chosenTime != null
+            hasExplicitTime = chosenTime != null,
+            hasAmbiguousDate = isAmbiguous,
+            ambiguityReason = reason,
+            alternateEventTimeMillis = alternateMillis
         )
     }
 
-    private fun parseFirstDate(text: String, referenceDate: LocalDate): LocalDate? {
+    private fun parseFirstDate(text: String, referenceDate: LocalDate): ParsedDateCandidate? {
         // 1. yyyy-MM-dd
         isoDateRegex.find(text)?.let { match ->
             val year = match.groupValues[1].toIntOrNull()
             val month = match.groupValues[2].toIntOrNull()
             val day = match.groupValues[3].toIntOrNull()
-            safeDate(year, month, day)?.let { return it }
+            safeDate(year, month, day)?.let { return ParsedDateCandidate(it) }
         }
 
         // 2. dd MMM yyyy / dd-MMM-yy
@@ -177,7 +208,7 @@ class ReminderParser {
             val day = match.groupValues[1].toIntOrNull()
             val month = parseMonth(match.groupValues[2])
             val year = normalizeYear(match.groupValues[3].toIntOrNull())
-            safeDate(year, month, day)?.let { return it }
+            safeDate(year, month, day)?.let { return ParsedDateCandidate(it) }
         }
 
         // 3. MMM dd, yyyy / MMM dd yyyy
@@ -185,36 +216,74 @@ class ReminderParser {
             val month = parseMonth(match.groupValues[1])
             val day = match.groupValues[2].toIntOrNull()
             val year = normalizeYear(match.groupValues[3].toIntOrNull())
-            safeDate(year, month, day)?.let { return it }
+            safeDate(year, month, day)?.let { return ParsedDateCandidate(it) }
         }
 
-        // 4. dd-MM-yyyy / dd/MM/yy / dd.MM.yyyy
+        // 4. dd-MM-yyyy / dd/MM/yy / dd.MM.yyyy — flag when both day and month are <= 12 and differ.
         numericDateRegex.find(text)?.let { match ->
-            val day = match.groupValues[1].toIntOrNull()
-            val month = match.groupValues[2].toIntOrNull()
+            val first = match.groupValues[1].toIntOrNull()
+            val second = match.groupValues[2].toIntOrNull()
             val year = normalizeYear(match.groupValues[3].toIntOrNull())
-            safeDate(year, month, day)?.let { return it }
+            safeDate(year, second, first)?.let { primary ->
+                val isSwappable = first != null && second != null && first in 1..12 && second in 1..12 && first != second
+                val alternate = if (isSwappable) safeDate(year, first, second) else null
+                return ParsedDateCandidate(
+                    date = primary,
+                    isAmbiguous = alternate != null,
+                    reason = if (alternate != null) "Ambiguous date (DD/MM vs MM/DD) — please confirm" else null,
+                    alternateDate = alternate
+                )
+            }
         }
 
         // 5. dd MMM (without year) — roll over to next year if past by > 14 days
         dayMonthNameRegex.find(text)?.let { match ->
             val day = match.groupValues[1].toIntOrNull()
             val month = parseMonth(match.groupValues[2])
-            inferYear(referenceDate, month, day)?.let { return it }
+            inferYear(referenceDate, month, day)?.let { return ParsedDateCandidate(it) }
         }
 
         // 6. MMM dd (without year)
         monthNameDayRegex.find(text)?.let { match ->
             val month = parseMonth(match.groupValues[1])
             val day = match.groupValues[2].toIntOrNull()
-            inferYear(referenceDate, month, day)?.let { return it }
+            inferYear(referenceDate, month, day)?.let { return ParsedDateCandidate(it) }
         }
 
         // 7. Relative words
-        if (tomorrowRegex.containsMatchIn(text)) return referenceDate.plusDays(1)
-        if (todayRegex.containsMatchIn(text)) return referenceDate
+        if (tomorrowRegex.containsMatchIn(text)) return ParsedDateCandidate(referenceDate.plusDays(1))
+        if (todayRegex.containsMatchIn(text)) return ParsedDateCandidate(referenceDate)
 
         return null
+    }
+
+    private fun collectDistinctDates(text: String, referenceDate: LocalDate): List<LocalDate> {
+        val found = LinkedHashSet<LocalDate>()
+        isoDateRegex.findAll(text).forEach { m ->
+            safeDate(m.groupValues[1].toIntOrNull(), m.groupValues[2].toIntOrNull(), m.groupValues[3].toIntOrNull())
+                ?.let(found::add)
+        }
+        dayMonthNameYearRegex.findAll(text).forEach { m ->
+            safeDate(normalizeYear(m.groupValues[3].toIntOrNull()), parseMonth(m.groupValues[2]), m.groupValues[1].toIntOrNull())
+                ?.let(found::add)
+        }
+        monthNameDayYearRegex.findAll(text).forEach { m ->
+            safeDate(normalizeYear(m.groupValues[3].toIntOrNull()), parseMonth(m.groupValues[1]), m.groupValues[2].toIntOrNull())
+                ?.let(found::add)
+        }
+        numericDateRegex.findAll(text).forEach { m ->
+            safeDate(normalizeYear(m.groupValues[3].toIntOrNull()), m.groupValues[2].toIntOrNull(), m.groupValues[1].toIntOrNull())
+                ?.let(found::add)
+        }
+        dayMonthNameRegex.findAll(text).forEach { m ->
+            inferYear(referenceDate, parseMonth(m.groupValues[2]), m.groupValues[1].toIntOrNull())
+                ?.let(found::add)
+        }
+        monthNameDayRegex.findAll(text).forEach { m ->
+            inferYear(referenceDate, parseMonth(m.groupValues[1]), m.groupValues[2].toIntOrNull())
+                ?.let(found::add)
+        }
+        return found.toList()
     }
 
     private fun parseFirstTime(text: String): LocalTime? {
@@ -295,7 +364,10 @@ class ReminderParser {
             referenceId = pnr,
             location = location,
             eventTimeMillis = dt.millis,
-            hasExplicitTime = dt.hasExplicitTime
+            hasExplicitTime = dt.hasExplicitTime,
+            hasAmbiguousDate = dt.hasAmbiguousDate,
+            ambiguityReason = dt.ambiguityReason,
+            alternateEventTimeMillis = dt.alternateEventTimeMillis
         )
     }
 
@@ -330,7 +402,10 @@ class ReminderParser {
             referenceId = pnr,
             location = origin,
             eventTimeMillis = dt.millis,
-            hasExplicitTime = dt.hasExplicitTime
+            hasExplicitTime = dt.hasExplicitTime,
+            hasAmbiguousDate = dt.hasAmbiguousDate,
+            ambiguityReason = dt.ambiguityReason,
+            alternateEventTimeMillis = dt.alternateEventTimeMillis
         )
     }
 
@@ -360,7 +435,10 @@ class ReminderParser {
             referenceId = refId,
             location = boarding ?: route?.substringBefore(" → "),
             eventTimeMillis = dt.millis,
-            hasExplicitTime = dt.hasExplicitTime
+            hasExplicitTime = dt.hasExplicitTime,
+            hasAmbiguousDate = dt.hasAmbiguousDate,
+            ambiguityReason = dt.ambiguityReason,
+            alternateEventTimeMillis = dt.alternateEventTimeMillis
         )
     }
 
@@ -394,7 +472,10 @@ class ReminderParser {
             referenceId = refId,
             location = venue,
             eventTimeMillis = dt.millis,
-            hasExplicitTime = dt.hasExplicitTime
+            hasExplicitTime = dt.hasExplicitTime,
+            hasAmbiguousDate = dt.hasAmbiguousDate,
+            ambiguityReason = dt.ambiguityReason,
+            alternateEventTimeMillis = dt.alternateEventTimeMillis
         )
     }
 
@@ -434,7 +515,10 @@ class ReminderParser {
             referenceId = refId,
             location = null,
             eventTimeMillis = dt.millis,
-            hasExplicitTime = dt.hasExplicitTime
+            hasExplicitTime = dt.hasExplicitTime,
+            hasAmbiguousDate = dt.hasAmbiguousDate,
+            ambiguityReason = dt.ambiguityReason,
+            alternateEventTimeMillis = dt.alternateEventTimeMillis
         )
     }
 
