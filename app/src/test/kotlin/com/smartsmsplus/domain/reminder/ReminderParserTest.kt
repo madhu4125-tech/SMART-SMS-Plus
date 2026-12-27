@@ -147,4 +147,57 @@ class ReminderParserTest {
         )
         assertEquals(ReminderParseResult.None, otp)
     }
+
+    @Test
+    fun distinguishesExplicitTimeFromDefaultNineAm() {
+        val withTime = parser.parse(
+            rawAddress = "VK-BKMYSH-S",
+            body = "Your tickets for Dune at PVR on 28 Dec 2026 at 7:30 PM are confirmed. Booking ID: BMS112233.",
+            receivedAtMillis = dec27_2026,
+            zoneId = ist
+        ) as ReminderParseResult.Booking
+        assertTrue(withTime.draft.hasExplicitTime)
+
+        val defaultTime = parser.parse(
+            rawAddress = "HDFCBK-T",
+            body = "HDFC Credit Card ending XX1234 bill due on 05 Jan 2027. Total amount due Rs. 4,500.",
+            receivedAtMillis = dec27_2026,
+            zoneId = ist
+        ) as ReminderParseResult.Booking
+        org.junit.Assert.assertFalse(defaultTime.draft.hasExplicitTime)
+        val dt = Instant.ofEpochMilli(defaultTime.draft.eventTimeMillis).atZone(ist).toLocalDateTime()
+        assertEquals(LocalDateTime.of(2027, 1, 5, 9, 0), dt)
+    }
+
+    @Test
+    fun flagsAmbiguousNumericAndUnanchoredMultipleDates() {
+        val ambiguousNumeric = parser.parse(
+            rawAddress = "VM-IRCTCS-S",
+            body = "PNR: 4521893041, Train No: 12727, DOJ: 03/04/2027, Dep: 17:15. Ticket confirmed.",
+            receivedAtMillis = dec27_2026,
+            zoneId = ist
+        ) as ReminderParseResult.Booking
+        assertTrue(ambiguousNumeric.draft.hasAmbiguousDate)
+        val primary = Instant.ofEpochMilli(ambiguousNumeric.draft.eventTimeMillis).atZone(ist).toLocalDate()
+        val alternate = Instant.ofEpochMilli(ambiguousNumeric.draft.alternateEventTimeMillis!!).atZone(ist).toLocalDate()
+        assertEquals(java.time.LocalDate.of(2027, 4, 3), primary)
+        assertEquals(java.time.LocalDate.of(2027, 3, 4), alternate)
+
+        val unambiguousNumeric = parser.parse(
+            rawAddress = "VM-IRCTCS-S",
+            body = "PNR: 4521893041, Train No: 12727, DOJ: 29/12/2026, Dep: 17:15. Ticket confirmed.",
+            receivedAtMillis = dec27_2026,
+            zoneId = ist
+        ) as ReminderParseResult.Booking
+        org.junit.Assert.assertFalse(unambiguousNumeric.draft.hasAmbiguousDate)
+
+        val multipleUnanchored = parser.parse(
+            rawAddress = "AD-REDBUS-S",
+            body = "redBus ticket confirmed! PNR: RB556677 booked 27 Dec 2026, travel 29 Dec 2026 at 10:00 PM.",
+            receivedAtMillis = dec27_2026,
+            zoneId = ist
+        ) as ReminderParseResult.Booking
+        assertTrue(multipleUnanchored.draft.hasAmbiguousDate)
+        assertTrue(multipleUnanchored.draft.alternateEventTimeMillis != null)
+    }
 }
