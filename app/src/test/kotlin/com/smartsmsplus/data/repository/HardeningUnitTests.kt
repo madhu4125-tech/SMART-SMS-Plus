@@ -1,6 +1,7 @@
 package com.smartsmsplus.data.repository
 
 import com.smartsmsplus.data.backup.BackupSerializer
+import com.smartsmsplus.data.telephony.SimManager
 import com.smartsmsplus.domain.categorizer.BlockedKeywordRule
 import com.smartsmsplus.domain.categorizer.RuleEngine
 import com.smartsmsplus.domain.model.Category
@@ -29,6 +30,32 @@ class HardeningUnitTests {
         assertEquals(DeliveryStatus.SENT, MultipartStatusTracker.recordSent(okId, 1, 2, ok = true))
         assertNull(MultipartStatusTracker.recordDelivered(okId, 0, 2, ok = true))
         assertEquals(DeliveryStatus.DELIVERED, MultipartStatusTracker.recordDelivered(okId, 1, 2, ok = true))
+    }
+
+    @Test
+    fun multipartTrackerIgnoresDelayedReceiptAfterRestart() {
+        val restartedId = 1003L
+        MultipartStatusTracker.clear(restartedId)
+        assertNull(MultipartStatusTracker.recordDelivered(restartedId, 1, 2, ok = true))
+    }
+
+    @Test
+    fun simManagerChoosesActiveSubIdWithSafeFallbacks() {
+        assertEquals(
+            2,
+            SimManager.chooseActiveSubId(requestedSubId = 2, defaultSubId = 1, activeSubIds = listOf(1, 2))
+        )
+        assertEquals(
+            1,
+            SimManager.chooseActiveSubId(requestedSubId = 99, defaultSubId = 1, activeSubIds = listOf(1, 3))
+        )
+        assertEquals(
+            3,
+            SimManager.chooseActiveSubId(requestedSubId = 99, defaultSubId = 88, activeSubIds = listOf(3, 4))
+        )
+        assertNull(
+            SimManager.chooseActiveSubId(requestedSubId = 1, defaultSubId = 1, activeSubIds = emptyList())
+        )
     }
 
     @Test

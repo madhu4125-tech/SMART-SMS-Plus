@@ -59,7 +59,9 @@ object MultipartStatusTracker {
             states.remove(smsId)
             return if (ok) DeliveryStatus.DELIVERED else DeliveryStatus.SENT
         }
-        val state = states.computeIfAbsent(smsId) { PartState(totalParts) }
+        // If the app restarted before this delayed receipt arrived, we no longer know whether
+        // earlier parts succeeded, so avoid falsely marking all parts delivered.
+        val state = states[smsId] ?: return null
         synchronized(state) {
             if (state.anyFailed) return null
             if (ok) {
@@ -86,7 +88,7 @@ class SmsSender(
     private val simManager: SimManager
 ) {
     /**
-     * Sends a single or multipart SMS via the selected SIM slot (or system default)
+     * Sends a single or multipart SMS via the selected SIM slot (or active fallback)
      * and persists it in both Telephony.Sms and Room.
      */
     suspend fun sendSms(
@@ -100,7 +102,9 @@ class SmsSender(
             return@withContext Result.failure(IllegalArgumentException("Recipient and message required"))
         }
 
-        val effectiveSubId = if (requestedSubId > 0) requestedSubId else simManager.getDefaultSmsSubId()
+        val effectiveSubId = simManager.resolveActiveSubId(requestedSubId).getOrElse { err ->
+            return@withContext Result.failure(err)
+        }
         val timestamp = System.currentTimeMillis()
 
         val threadId = runCatching {

@@ -308,7 +308,10 @@ class SmsRepository(
 
     suspend fun retryFailedSms(message: SmsMessage, fallbackSubId: Int): Result<Long> =
         withContext(Dispatchers.IO) {
-            val targetSubId = if (message.subId > 0) message.subId else fallbackSubId
+            val preferredSubId = if (message.subId > 0) message.subId else fallbackSubId
+            val targetSubId = simManager.resolveActiveSubId(preferredSubId).getOrElse { err ->
+                return@withContext Result.failure(err)
+            }
             val sendResult = smsSender.sendSms(message.address, message.body, targetSubId)
             if (sendResult.isSuccess) {
                 // Only remove the old failed row after the replacement send succeeded.

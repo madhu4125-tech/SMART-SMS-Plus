@@ -51,4 +51,37 @@ class SimManager(private val context: Context) {
         if (subId <= 0) return null
         return sims.firstOrNull { it.subId == subId }?.displayLabel
     }
+
+    /**
+     * Ensures outgoing SMS and retries target a currently active SIM subscription ID,
+     * falling back safely if a saved SIM slot was removed or its subscription ID changed.
+     */
+    fun resolveActiveSubId(requestedSubId: Int): Result<Int> {
+        val defaultSubId = getDefaultSmsSubId()
+        if (!hasPhoneStatePermission()) {
+            return Result.success(if (requestedSubId > 0) requestedSubId else defaultSubId)
+        }
+        val activeIds = getActiveSims().map { it.subId }
+        val resolved = chooseActiveSubId(
+            requestedSubId = requestedSubId,
+            defaultSubId = defaultSubId,
+            activeSubIds = activeIds
+        ) ?: return Result.failure(
+            IllegalStateException("No active SIM card available to send SMS.")
+        )
+        return Result.success(resolved)
+    }
+
+    companion object {
+        fun chooseActiveSubId(
+            requestedSubId: Int,
+            defaultSubId: Int,
+            activeSubIds: List<Int>
+        ): Int? {
+            if (activeSubIds.isEmpty()) return null
+            if (requestedSubId > 0 && requestedSubId in activeSubIds) return requestedSubId
+            if (defaultSubId > 0 && defaultSubId in activeSubIds) return defaultSubId
+            return activeSubIds.first()
+        }
+    }
 }
