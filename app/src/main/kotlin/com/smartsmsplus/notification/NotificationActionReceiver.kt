@@ -60,22 +60,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 }
             }
 
-            ACTION_DELETE_MESSAGE -> {
-                if (smsId <= 0L || threadId <= 0L) return
-                val pendingResult = goAsync()
-                val app = context.applicationContext as SmartSmsApp
-                CoroutineScope(Dispatchers.IO).launch {
-                    try {
-                        app.container.smsRepository.deleteMessagePermanently(smsId, threadId)
-                        if (notificationId >= 0) {
-                            NotificationManagerCompat.from(context).cancel(notificationId)
-                        }
-                    } finally {
-                        pendingResult.finish()
-                    }
-                }
-            }
-
             ACTION_REMINDER_DONE -> {
                 val reminderId = intent.getLongExtra(EXTRA_REMINDER_ID, -1L)
                 if (reminderId <= 0L) return
@@ -115,7 +99,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_COPY_OTP = "com.smartsmsplus.ACTION_COPY_OTP"
         const val ACTION_MARK_READ = "com.smartsmsplus.ACTION_MARK_READ"
-        const val ACTION_DELETE_MESSAGE = "com.smartsmsplus.ACTION_DELETE_MESSAGE"
         const val ACTION_REMINDER_DONE = "com.smartsmsplus.ACTION_REMINDER_DONE"
         const val ACTION_REMINDER_SNOOZE = "com.smartsmsplus.ACTION_REMINDER_SNOOZE"
 

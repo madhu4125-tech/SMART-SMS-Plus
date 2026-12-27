@@ -168,17 +168,6 @@ class SmsNotifier(private val context: Context) {
                         threadId = threadId
                     )
                 )
-                .addAction(
-                    0,
-                    "Delete",
-                    actionPendingIntent(
-                        requestCode = notificationId + 3,
-                        action = NotificationActionReceiver.ACTION_DELETE_MESSAGE,
-                        notificationId = notificationId,
-                        smsId = smsId,
-                        threadId = threadId
-                    )
-                )
         } else {
             builder
                 .setContentTitle(displayName)
