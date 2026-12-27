@@ -575,7 +575,9 @@ private fun ComposerBar(
     onSend: () -> Unit
 ) {
     val selectedSimLabel = if (activeSims.size > 1) {
-        activeSims.firstOrNull { it.subId == selectedSubId }?.displayLabel ?: "SIM 1"
+        activeSims.firstOrNull { it.subId == selectedSubId }?.displayLabel
+            ?: activeSims.firstOrNull()?.displayLabel
+            ?: "SIM 1"
     } else {
         null
     }

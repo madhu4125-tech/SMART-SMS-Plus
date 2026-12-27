@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
 import androidx.core.content.ContextCompat
+import com.smartsmsplus.domain.model.DisplayFormatters
 import com.smartsmsplus.domain.model.SimInfo
 
 class SimManager(private val context: Context) {
@@ -19,20 +20,25 @@ class SimManager(private val context: Context) {
         if (!hasPhoneStatePermission()) return emptyList()
         val subManager = context.getSystemService(SubscriptionManager::class.java) ?: return emptyList()
         return runCatching {
-            subManager.activeSubscriptionInfoList.orEmpty()
+            val sims = subManager.activeSubscriptionInfoList.orEmpty()
                 .sortedBy { it.simSlotIndex }
                 .map { info ->
                     val slot = info.simSlotIndex + 1
-                    val carrier = info.carrierName?.toString()?.takeIf { it.isNotBlank() }
-                        ?: info.displayName?.toString()?.takeIf { it.isNotBlank() }
-                        ?: "SIM $slot"
+                    val rawCarrier = info.carrierName?.toString()?.takeIf { it.isNotBlank() }
+                    val rawDisplay = info.displayName?.toString()?.takeIf { it.isNotBlank() }
+                    val shortLabel = DisplayFormatters.shortCarrierLabel(
+                        carrierName = rawCarrier,
+                        displayName = rawDisplay,
+                        slotNumber = slot
+                    )
                     SimInfo(
                         subId = info.subscriptionId,
                         slotIndex = info.simSlotIndex,
-                        displayLabel = "SIM $slot",
-                        carrierName = carrier
+                        displayLabel = shortLabel,
+                        carrierName = rawCarrier ?: rawDisplay ?: "SIM $slot"
                     )
                 }
+            DisplayFormatters.disambiguateSimLabels(sims)
         }.getOrDefault(emptyList())
     }
 

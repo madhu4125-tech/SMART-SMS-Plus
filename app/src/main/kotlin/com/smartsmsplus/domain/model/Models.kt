@@ -77,4 +77,60 @@ object DisplayFormatters {
         val candidate = displayName.trim().firstOrNull { it.isLetterOrDigit() }
         return candidate?.uppercaseChar()?.toString() ?: "#"
     }
+
+    private val unusableCarrierKeywords = listOf(
+        "no service",
+        "emergency",
+        "searching",
+        "unknown"
+    )
+
+    /**
+     * Extracts the short first operator name for SIM badges
+     * (e.g. "Jio Postpaid" -> "Jio", "BSNL Mobile" -> "BSNL", "IND-Airtel" -> "Airtel").
+     */
+    fun shortCarrierLabel(
+        carrierName: String?,
+        displayName: String?,
+        slotNumber: Int
+    ): String {
+        val raw = listOfNotNull(carrierName, displayName)
+            .map { it.trim() }
+            .firstOrNull { candidate ->
+                candidate.isNotEmpty() &&
+                    unusableCarrierKeywords.none { candidate.contains(it, ignoreCase = true) }
+            } ?: return "SIM $slotNumber"
+
+        val withoutCountryPrefix = if (raw.startsWith("IND-", ignoreCase = true) ||
+            raw.startsWith("IN-", ignoreCase = true)
+        ) {
+            raw.substringAfter('-')
+        } else {
+            raw
+        }
+
+        val firstWord = withoutCountryPrefix
+            .trim()
+            .split(Regex("\\s+"))
+            .firstOrNull { it.isNotBlank() }
+            ?.trim(',', ';', ':', '.')
+
+        return firstWord?.takeIf { it.isNotEmpty() } ?: "SIM $slotNumber"
+    }
+
+    /**
+     * If two active SIMs share the same short operator name (e.g. dual Jio),
+     * appends the slot number ("Jio 1", "Jio 2") so the user can tell them apart.
+     */
+    fun disambiguateSimLabels(sims: List<SimInfo>): List<SimInfo> {
+        val counts = sims.groupingBy { it.displayLabel.lowercase() }.eachCount()
+        return sims.map { sim ->
+            val duplicate = (counts[sim.displayLabel.lowercase()] ?: 0) > 1
+            if (duplicate && !sim.displayLabel.startsWith("SIM ", ignoreCase = true)) {
+                sim.copy(displayLabel = "${sim.displayLabel} ${sim.slotIndex + 1}")
+            } else {
+                sim
+            }
+        }
+    }
 }

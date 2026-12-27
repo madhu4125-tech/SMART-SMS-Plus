@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -65,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,6 +81,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.smartsmsplus.R
 import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.InboxFilter
@@ -394,8 +399,32 @@ fun InboxScreen(
                         )
                     }
                 } else {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        items(state.threads, key = { it.threadId }) { thread ->
+                    val topThreadId = state.threads.firstOrNull()?.threadId
+                    key(state.selectedFilter, state.unreadOnly) {
+                        val listState = rememberLazyListState()
+                        val lifecycleOwner = LocalLifecycleOwner.current
+
+                        DisposableEffect(lifecycleOwner) {
+                            val observer = LifecycleEventObserver { _, event ->
+                                if (event == Lifecycle.Event.ON_START) {
+                                    scope.launch { listState.scrollToItem(0) }
+                                }
+                            }
+                            lifecycleOwner.lifecycle.addObserver(observer)
+                            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                        }
+
+                        LaunchedEffect(topThreadId, state.syncState.isSyncing) {
+                            if (state.syncState.isSyncing || listState.firstVisibleItemIndex <= 1) {
+                                listState.scrollToItem(0)
+                            }
+                        }
+
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(state.threads, key = { it.threadId }) { thread ->
                             val isSelected = thread.threadId in state.selectedThreadIds
                             SwipeableThreadRow(
                                 thread = thread,
@@ -441,6 +470,7 @@ fun InboxScreen(
                                 thickness = 0.5.dp,
                                 modifier = Modifier.padding(start = 76.dp)
                             )
+                            }
                         }
                     }
                 }
