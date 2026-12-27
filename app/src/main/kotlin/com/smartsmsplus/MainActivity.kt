@@ -381,6 +381,9 @@ class MainActivity : ComponentActivity() {
                             onSpamRetentionChange = { days ->
                                 scope.launch { container.prefsRepository.setSpamRetentionDays(days) }
                             },
+                            onPreviewCleanup = { config ->
+                                container.smsRepository.previewAutoCleanup(config)
+                            },
                             onRunCleanupNow = {
                                 container.smsRepository.runAutoCleanup(
                                     RetentionConfig(

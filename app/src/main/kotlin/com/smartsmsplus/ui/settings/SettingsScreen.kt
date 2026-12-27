@@ -55,11 +55,13 @@ import com.smartsmsplus.data.updater.GitHubUpdater
 import com.smartsmsplus.data.updater.ReleaseInfo
 import com.smartsmsplus.data.updater.UpdateCheckResult
 import com.smartsmsplus.domain.cleanup.CleanupPolicy
+import com.smartsmsplus.domain.cleanup.RetentionConfig
 import com.smartsmsplus.domain.model.ThemeMode
 import kotlinx.coroutines.launch
 
 private data class PendingRetentionChange(
     val label: String,
+    val previewCount: Int,
     val onConfirm: () -> Unit
 )
 
@@ -75,6 +77,7 @@ fun SettingsScreen(
     onOtpRetentionChange: (Int) -> Unit,
     onPromoRetentionChange: (Int) -> Unit,
     onSpamRetentionChange: (Int) -> Unit,
+    onPreviewCleanup: suspend (RetentionConfig) -> Int,
     onRunCleanupNow: suspend () -> Result<Int>,
     onExportBackup: suspend (Uri) -> Result<RestoreSummary>,
     onImportBackup: suspend (Uri) -> Result<RestoreSummary>
@@ -222,22 +225,26 @@ fun SettingsScreen(
 
             SectionHeader("Permanent Auto-Cleanup")
             Text(
-                text = "Runs periodically in the background. Starred messages and pinned threads are never auto-deleted.",
+                text = "Off by default. Unread messages, financial transactions, starred messages, and pinned threads are never auto-deleted.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(modifier = Modifier.height(10.dp))
 
             RetentionChipGroup(
-                title = "Delete OTP messages after",
+                title = "Delete read OTP messages after",
                 options = CleanupPolicy.OTP_HOUR_OPTIONS,
                 selectedValue = prefs.otpRetentionHours,
                 labelFor = CleanupPolicy::formatHoursLabel,
                 onSelect = { hours ->
-                    if (hours > 0 && prefs.otpRetentionHours == 0) {
-                        pendingConfirm = PendingRetentionChange(
-                            label = "OTP messages older than ${CleanupPolicy.formatHoursLabel(hours)}"
-                        ) { onOtpRetentionChange(hours) }
+                    if (hours > 0 && hours != prefs.otpRetentionHours) {
+                        scope.launch {
+                            val count = onPreviewCleanup(RetentionConfig(otpRetentionHours = hours))
+                            pendingConfirm = PendingRetentionChange(
+                                label = "read OTP messages older than ${CleanupPolicy.formatHoursLabel(hours)}",
+                                previewCount = count
+                            ) { onOtpRetentionChange(hours) }
+                        }
                     } else {
                         onOtpRetentionChange(hours)
                     }
@@ -247,15 +254,19 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             RetentionChipGroup(
-                title = "Delete Promotions after",
+                title = "Delete read Promotions after",
                 options = CleanupPolicy.PROMO_DAY_OPTIONS,
                 selectedValue = prefs.promoRetentionDays,
                 labelFor = CleanupPolicy::formatDaysLabel,
                 onSelect = { days ->
-                    if (days > 0 && prefs.promoRetentionDays == 0) {
-                        pendingConfirm = PendingRetentionChange(
-                            label = "Promotions older than ${CleanupPolicy.formatDaysLabel(days)}"
-                        ) { onPromoRetentionChange(days) }
+                    if (days > 0 && days != prefs.promoRetentionDays) {
+                        scope.launch {
+                            val count = onPreviewCleanup(RetentionConfig(promoRetentionDays = days))
+                            pendingConfirm = PendingRetentionChange(
+                                label = "read Promotions older than ${CleanupPolicy.formatDaysLabel(days)}",
+                                previewCount = count
+                            ) { onPromoRetentionChange(days) }
+                        }
                     } else {
                         onPromoRetentionChange(days)
                     }
@@ -265,15 +276,19 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             RetentionChipGroup(
-                title = "Delete Spam after",
+                title = "Delete read Spam after",
                 options = CleanupPolicy.SPAM_DAY_OPTIONS,
                 selectedValue = prefs.spamRetentionDays,
                 labelFor = CleanupPolicy::formatDaysLabel,
                 onSelect = { days ->
-                    if (days > 0 && prefs.spamRetentionDays == 0) {
-                        pendingConfirm = PendingRetentionChange(
-                            label = "Spam older than ${CleanupPolicy.formatDaysLabel(days)}"
-                        ) { onSpamRetentionChange(days) }
+                    if (days > 0 && days != prefs.spamRetentionDays) {
+                        scope.launch {
+                            val count = onPreviewCleanup(RetentionConfig(spamRetentionDays = days))
+                            pendingConfirm = PendingRetentionChange(
+                                label = "read Spam older than ${CleanupPolicy.formatDaysLabel(days)}",
+                                previewCount = count
+                            ) { onSpamRetentionChange(days) }
+                        }
                     } else {
                         onSpamRetentionChange(days)
                     }
@@ -442,9 +457,15 @@ fun SettingsScreen(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
             title = { Text("Enable permanent auto-delete?") },
             text = {
+                val previewLine = if (confirm.previewCount == 0) {
+                    "Right now, 0 messages match."
+                } else {
+                    "Right now, ${confirm.previewCount} message(s) would be permanently deleted."
+                }
                 Text(
                     "SMART SMS+ will permanently delete ${confirm.label} from your inbox. " +
-                        "Starred messages and pinned threads are always kept safe."
+                        "$previewLine Unread messages, financial transactions, starred messages, " +
+                        "and pinned threads are always kept safe."
                 )
             },
             confirmButton = {

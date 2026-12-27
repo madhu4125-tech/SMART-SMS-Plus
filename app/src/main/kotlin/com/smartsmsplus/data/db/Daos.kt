@@ -153,7 +153,9 @@ interface MessageDao {
         SELECT m.smsId FROM messages m
         INNER JOIN threads t ON m.threadId = t.threadId
         WHERE m.category = :category
+          AND m.category != 'TRANSACTIONS'
           AND m.timestamp < :cutoffMs
+          AND m.isRead = 1
           AND m.isStarred = 0
           AND t.isPinned = 0
         """
@@ -162,10 +164,26 @@ interface MessageDao {
 
     @Query(
         """
+        SELECT COUNT(*) FROM messages m
+        INNER JOIN threads t ON m.threadId = t.threadId
+        WHERE m.category = :category
+          AND m.category != 'TRANSACTIONS'
+          AND m.timestamp < :cutoffMs
+          AND m.isRead = 1
+          AND m.isStarred = 0
+          AND t.isPinned = 0
+        """
+    )
+    suspend fun countDeletableOlderThan(category: String, cutoffMs: Long): Int
+
+    @Query(
+        """
         SELECT DISTINCT m.threadId FROM messages m
         INNER JOIN threads t ON m.threadId = t.threadId
         WHERE m.category = :category
+          AND m.category != 'TRANSACTIONS'
           AND m.timestamp < :cutoffMs
+          AND m.isRead = 1
           AND m.isStarred = 0
           AND t.isPinned = 0
         """

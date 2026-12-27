@@ -214,8 +214,19 @@ class SmsRepository(
         }
 
     /**
+     * Returns how many messages would be deleted right now under a proposed retention rule,
+     * excluding unread messages, transactions, starred messages, and pinned threads.
+     */
+    suspend fun previewAutoCleanup(config: RetentionConfig): Int = withContext(Dispatchers.IO) {
+        val targets = CleanupPolicy.evaluateTargets(config, System.currentTimeMillis())
+        targets.sumOf { target ->
+            messageDao.countDeletableOlderThan(target.category.name, target.cutoffTimestampMs)
+        }
+    }
+
+    /**
      * Executes scheduled permanent cleanup for OTP, Promotions, and Spam based on retention rules.
-     * Never deletes starred messages or messages inside pinned threads.
+     * Never deletes unread messages, financial transactions, starred messages, or pinned threads.
      */
     suspend fun runAutoCleanup(config: RetentionConfig): Result<Int> =
         withContext(Dispatchers.IO) {
@@ -243,18 +254,20 @@ class SmsRepository(
                 smsIds.chunked(200).forEach { chunk ->
                     val placeholders = chunk.joinToString(",") { "?" }
                     val args = chunk.map { it.toString() }.toTypedArray()
-                    runCatching {
+                    val providerDeleted = runCatching {
                         context.contentResolver.delete(
                             Telephony.Sms.CONTENT_URI,
                             "${Telephony.Sms._ID} IN ($placeholders)",
                             args
                         )
                     }
-                    messageDao.deleteByIds(chunk)
+                    if (providerDeleted.isSuccess) {
+                        messageDao.deleteByIds(chunk)
+                        totalDeleted += chunk.size
+                    }
                 }
 
                 affectedThreads.forEach { recomputeThreadSummary(it) }
-                totalDeleted += smsIds.size
             }
             Result.success(totalDeleted)
         }

@@ -126,8 +126,15 @@ class SmartSmsDatabaseTest {
 
         assertEquals(3, db.messageDao().countInThread(1L))
         assertEquals(1, db.messageDao().countUnreadInThread(1L))
+        assertEquals(1, db.messageDao().countDeletableOlderThan("OTP", 500L))
+        assertEquals(listOf(1L), db.messageDao().getDeletableSmsIdsOlderThan("OTP", 500L))
+        // Transactions are never auto-deleted even when read, unstarred, and unpinned.
+        db.messageDao().upsert(
+            MessageEntity(4L, 1L, "HDFCBK", "Rs. 500 debited", 100L, 1, 0, isRead = true, isStarred = false, category = "TRANSACTIONS")
+        )
+        assertEquals(0, db.messageDao().countDeletableOlderThan("TRANSACTIONS", 500L))
         db.messageDao().deleteByIds(listOf(1L))
-        assertEquals(2, db.messageDao().countInThread(1L))
+        assertEquals(3, db.messageDao().countInThread(1L))
 
         val rId = db.reminderDao().insert(
             ReminderEntity(
