@@ -4,6 +4,7 @@ import com.smartsmsplus.data.db.BlockedKeywordEntity
 import com.smartsmsplus.data.db.ReminderEntity
 import com.smartsmsplus.data.db.SenderRuleEntity
 import com.smartsmsplus.data.prefs.UserPrefs
+import com.smartsmsplus.domain.categorizer.RuleEngine
 import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.DisplayFormatters
 import com.smartsmsplus.domain.model.ReminderStatus
@@ -18,7 +19,8 @@ data class BackupPayload(
     val senderRules: List<SenderRuleEntity>,
     val blockedKeywords: List<BlockedKeywordEntity>,
     val prefs: UserPrefs,
-    val reminders: List<ReminderEntity> = emptyList()
+    val reminders: List<ReminderEntity> = emptyList(),
+    val skippedCount: Int = 0
 )
 
 /**
@@ -26,6 +28,10 @@ data class BackupPayload(
  */
 object BackupSerializer {
     const val CURRENT_SCHEMA_VERSION = 1
+    const val MAX_BACKUP_BYTES = 1024 * 1024 // 1 MB
+    const val MAX_SENDER_RULES = 500
+    const val MAX_BLOCKED_KEYWORDS = 500
+    const val MAX_REMINDERS = 1_000
 
     fun encode(payload: BackupPayload): String {
         val root = JSONObject().apply {
@@ -95,6 +101,9 @@ object BackupSerializer {
     }
 
     fun decode(json: String): Result<BackupPayload> = runCatching {
+        require(json.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES) {
+            "Backup file is too large (max 1 MB)"
+        }
         val root = JSONObject(json)
         val version = root.optInt("schema_version", -1)
         require(version in 1..CURRENT_SCHEMA_VERSION) {
@@ -103,14 +112,26 @@ object BackupSerializer {
 
         val now = System.currentTimeMillis()
         val exportedAt = root.optLong("exported_at", now)
+        var skipped = 0
 
         val rules = mutableListOf<SenderRuleEntity>()
         val rulesArray = root.optJSONArray("sender_rules")
         if (rulesArray != null) {
             for (i in 0 until rulesArray.length()) {
-                val obj = rulesArray.getJSONObject(i)
+                if (rules.size >= MAX_SENDER_RULES) {
+                    skipped++
+                    continue
+                }
+                val obj = rulesArray.optJSONObject(i)
+                if (obj == null) {
+                    skipped++
+                    continue
+                }
                 val sender = DisplayFormatters.normalizeSenderKey(obj.optString("normalized_sender"))
-                if (sender.isBlank()) continue
+                if (sender.isBlank() || sender.length > 64) {
+                    skipped++
+                    continue
+                }
                 val category = Category.fromStored(obj.optString("category")).name
                 val updatedAt = obj.optLong("updated_at", now)
                 rules.add(SenderRuleEntity(sender, category, updatedAt))
@@ -121,13 +142,30 @@ object BackupSerializer {
         val keywordsArray = root.optJSONArray("blocked_keywords")
         if (keywordsArray != null) {
             for (i in 0 until keywordsArray.length()) {
-                val obj = keywordsArray.getJSONObject(i)
+                if (keywords.size >= MAX_BLOCKED_KEYWORDS) {
+                    skipped++
+                    continue
+                }
+                val obj = keywordsArray.optJSONObject(i)
+                if (obj == null) {
+                    skipped++
+                    continue
+                }
                 val kw = obj.optString("keyword").trim()
-                if (kw.isEmpty()) continue
+                val isRegex = obj.optBoolean("is_regex", false)
+                val valid = if (isRegex) {
+                    RuleEngine.validateRegexPattern(kw).isSuccess
+                } else {
+                    kw.isNotEmpty() && kw.length <= RuleEngine.MAX_REGEX_LENGTH
+                }
+                if (!valid) {
+                    skipped++
+                    continue
+                }
                 keywords.add(
                     BlockedKeywordEntity(
                         keyword = kw,
-                        isRegex = obj.optBoolean("is_regex", false),
+                        isRegex = isRegex,
                         createdAt = obj.optLong("created_at", now)
                     )
                 )
@@ -138,10 +176,21 @@ object BackupSerializer {
         val remindersArray = root.optJSONArray("reminders")
         if (remindersArray != null) {
             for (i in 0 until remindersArray.length()) {
-                val obj = remindersArray.getJSONObject(i)
+                if (reminders.size >= MAX_REMINDERS) {
+                    skipped++
+                    continue
+                }
+                val obj = remindersArray.optJSONObject(i)
+                if (obj == null) {
+                    skipped++
+                    continue
+                }
                 val title = obj.optString("title").trim()
                 val eventTime = obj.optLong("event_time_millis", 0L)
-                if (title.isEmpty() || eventTime <= 0L) continue
+                if (title.isEmpty() || eventTime <= 0L) {
+                    skipped++
+                    continue
+                }
                 val type = ReminderType.fromStored(obj.optString("type"))
                 val status = ReminderStatus.fromStored(obj.optString("status"))
                 val leadMinutes = obj.optInt("lead_minutes", type.defaultLeadMinutes).coerceAtLeast(0)
@@ -150,10 +199,10 @@ object BackupSerializer {
                     ReminderEntity(
                         type = type.name,
                         status = status.name,
-                        title = title,
-                        details = obj.optString("details"),
-                        referenceId = obj.optString("reference_id").takeIf { it.isNotBlank() },
-                        location = obj.optString("location").takeIf { it.isNotBlank() },
+                        title = title.take(120),
+                        details = obj.optString("details").take(300),
+                        referenceId = obj.optString("reference_id").takeIf { it.isNotBlank() }?.take(64),
+                        location = obj.optString("location").takeIf { it.isNotBlank() }?.take(120),
                         eventTimeMillis = eventTime,
                         remindAtMillis = remindAt,
                         leadMinutes = leadMinutes,
@@ -174,7 +223,9 @@ object BackupSerializer {
         if (mutedArray != null) {
             for (i in 0 until mutedArray.length()) {
                 val sender = DisplayFormatters.normalizeSenderKey(mutedArray.optString(i))
-                if (sender.isNotBlank()) mutedSenders.add(sender)
+                if (sender.isNotBlank() && mutedSenders.size < MAX_SENDER_RULES) {
+                    mutedSenders.add(sender)
+                }
             }
         }
 
@@ -194,7 +245,8 @@ object BackupSerializer {
             senderRules = rules,
             blockedKeywords = keywords,
             prefs = prefs,
-            reminders = reminders
+            reminders = reminders,
+            skippedCount = skipped
         )
     }
 }

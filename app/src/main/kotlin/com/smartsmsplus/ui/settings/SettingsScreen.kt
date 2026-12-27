@@ -114,9 +114,9 @@ fun SettingsScreen(
             scope.launch {
                 onImportBackup(uri)
                     .onSuccess { summary ->
-                        snackbarHostState.showSnackbar(
-                            "Imported ${summary.senderRulesCount} rules & ${summary.blockedKeywordsCount} blocked keywords"
-                        )
+                        val base = "Imported ${summary.senderRulesCount} rules & ${summary.blockedKeywordsCount} blocked keywords"
+                        val msg = if (summary.skippedCount > 0) "$base (${summary.skippedCount} skipped)" else base
+                        snackbarHostState.showSnackbar(msg)
                     }
                     .onFailure { err ->
                         snackbarHostState.showSnackbar(err.message ?: "Import failed")

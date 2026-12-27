@@ -11,7 +11,8 @@ import kotlinx.coroutines.withContext
 
 data class RestoreSummary(
     val senderRulesCount: Int,
-    val blockedKeywordsCount: Int
+    val blockedKeywordsCount: Int,
+    val skippedCount: Int = 0
 )
 
 class BackupManager(
@@ -47,9 +48,21 @@ class BackupManager(
 
     suspend fun importFromUri(uri: Uri): Result<RestoreSummary> = withContext(Dispatchers.IO) {
         runCatching {
-            val json = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)
-                ?.use { it.readText() }
-                ?: error("Could not open backup file for reading")
+            val json = context.contentResolver.openInputStream(uri)?.use { stream ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8 * 1024)
+                var total = 0
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    require(total <= BackupSerializer.MAX_BACKUP_BYTES) {
+                        "Backup file is too large (max 1 MB)"
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
+            } ?: error("Could not open backup file for reading")
 
             val payload = BackupSerializer.decode(json).getOrThrow()
 
@@ -87,7 +100,11 @@ class BackupManager(
             prefsRepository.setSpamRetentionDays(payload.prefs.spamRetentionDays)
             prefsRepository.setMutedSenders(payload.prefs.mutedSenders)
 
-            RestoreSummary(payload.senderRules.size, payload.blockedKeywords.size)
+            RestoreSummary(
+                senderRulesCount = payload.senderRules.size,
+                blockedKeywordsCount = payload.blockedKeywords.size,
+                skippedCount = payload.skippedCount
+            )
         }
     }
 }
