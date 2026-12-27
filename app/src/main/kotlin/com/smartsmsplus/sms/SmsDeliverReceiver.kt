@@ -16,11 +16,13 @@ import com.smartsmsplus.domain.model.DisplayFormatters
 import com.smartsmsplus.domain.model.SmsDirection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
  * Default SMS role receiver for incoming SMS messages.
- * Writes directly to Telephony.Sms.Inbox, categorizes via RuleEngine, and updates Room.
+ * Writes directly to Telephony.Sms.Inbox, categorizes via RuleEngine, updates Room,
+ * and posts category-aware notifications (silent for Promotions & Spam).
  */
 class SmsDeliverReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -106,6 +108,17 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                         otpCode = result.otpCode,
                         matchReason = result.matchReason
                     )
+                )
+
+                val prefs = app.container.prefsRepository.prefsFlow.first()
+                app.container.notifier.showIncomingSms(
+                    smsId = smsId,
+                    threadId = threadId,
+                    displayName = displayName,
+                    body = body,
+                    category = result.category,
+                    otpCode = result.otpCode,
+                    autoCopyOtp = prefs.otpAutoCopy
                 )
             } finally {
                 pendingResult.finish()

@@ -63,4 +63,20 @@ class PrefsRepository(private val context: Context) {
     suspend fun setLastSyncTimestamp(timestamp: Long) {
         context.dataStore.edit { it[Keys.LAST_SYNC_TIMESTAMP] = timestamp }
     }
+
+    suspend fun setOtpAutoCopy(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.OTP_AUTO_COPY] = enabled }
+    }
+
+    suspend fun setOtpRetentionHours(hours: Int) {
+        context.dataStore.edit { it[Keys.OTP_RETENTION_HOURS] = hours.coerceAtLeast(0) }
+    }
+
+    suspend fun setPromoRetentionDays(days: Int) {
+        context.dataStore.edit { it[Keys.PROMO_RETENTION_DAYS] = days.coerceAtLeast(0) }
+    }
+
+    suspend fun setSpamRetentionDays(days: Int) {
+        context.dataStore.edit { it[Keys.SPAM_RETENTION_DAYS] = days.coerceAtLeast(0) }
+    }
 }

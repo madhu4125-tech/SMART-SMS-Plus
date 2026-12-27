@@ -140,6 +140,30 @@ interface MessageDao {
     )
     suspend fun getDeletableSmsIdsByCategory(category: String): List<Long>
 
+    @Query(
+        """
+        SELECT m.smsId FROM messages m
+        INNER JOIN threads t ON m.threadId = t.threadId
+        WHERE m.category = :category
+          AND m.timestamp < :cutoffMs
+          AND m.isStarred = 0
+          AND t.isPinned = 0
+        """
+    )
+    suspend fun getDeletableSmsIdsOlderThan(category: String, cutoffMs: Long): List<Long>
+
+    @Query(
+        """
+        SELECT DISTINCT m.threadId FROM messages m
+        INNER JOIN threads t ON m.threadId = t.threadId
+        WHERE m.category = :category
+          AND m.timestamp < :cutoffMs
+          AND m.isStarred = 0
+          AND t.isPinned = 0
+        """
+    )
+    suspend fun getDeletableThreadIdsOlderThan(category: String, cutoffMs: Long): List<Long>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(messages: List<MessageEntity>)
 

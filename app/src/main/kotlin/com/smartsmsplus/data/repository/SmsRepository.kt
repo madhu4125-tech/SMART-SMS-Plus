@@ -12,6 +12,8 @@ import com.smartsmsplus.data.db.ThreadDao
 import com.smartsmsplus.data.db.ThreadEntity
 import com.smartsmsplus.data.telephony.SimManager
 import com.smartsmsplus.data.telephony.TelephonySmsSync
+import com.smartsmsplus.domain.cleanup.CleanupPolicy
+import com.smartsmsplus.domain.cleanup.RetentionConfig
 import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.DeliveryStatus
 import com.smartsmsplus.domain.model.InboxFilter
@@ -209,6 +211,52 @@ class SmsRepository(
 
             affectedThreads.forEach { recomputeThreadSummary(it) }
             Result.success(smsIds.size)
+        }
+
+    /**
+     * Executes scheduled permanent cleanup for OTP, Promotions, and Spam based on retention rules.
+     * Never deletes starred messages or messages inside pinned threads.
+     */
+    suspend fun runAutoCleanup(config: RetentionConfig): Result<Int> =
+        withContext(Dispatchers.IO) {
+            if (!DefaultSmsHelper.isDefaultSmsApp(context)) {
+                return@withContext Result.failure(
+                    IllegalStateException("Set SMART SMS+ as default SMS app to permanently delete messages.")
+                )
+            }
+            val targets = CleanupPolicy.evaluateTargets(config, System.currentTimeMillis())
+            if (targets.isEmpty()) return@withContext Result.success(0)
+
+            var totalDeleted = 0
+            for (target in targets) {
+                val smsIds = messageDao.getDeletableSmsIdsOlderThan(
+                    target.category.name,
+                    target.cutoffTimestampMs
+                )
+                if (smsIds.isEmpty()) continue
+
+                val affectedThreads = messageDao.getDeletableThreadIdsOlderThan(
+                    target.category.name,
+                    target.cutoffTimestampMs
+                )
+
+                smsIds.chunked(200).forEach { chunk ->
+                    val placeholders = chunk.joinToString(",") { "?" }
+                    val args = chunk.map { it.toString() }.toTypedArray()
+                    runCatching {
+                        context.contentResolver.delete(
+                            Telephony.Sms.CONTENT_URI,
+                            "${Telephony.Sms._ID} IN ($placeholders)",
+                            args
+                        )
+                    }
+                    messageDao.deleteByIds(chunk)
+                }
+
+                affectedThreads.forEach { recomputeThreadSummary(it) }
+                totalDeleted += smsIds.size
+            }
+            Result.success(totalDeleted)
         }
 
     private suspend fun recomputeThreadSummary(threadId: Long) {

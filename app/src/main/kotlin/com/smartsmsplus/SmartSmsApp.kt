@@ -9,7 +9,9 @@ import com.smartsmsplus.data.telephony.ContactResolver
 import com.smartsmsplus.data.telephony.SimManager
 import com.smartsmsplus.data.telephony.TelephonySmsSync
 import com.smartsmsplus.domain.categorizer.RuleEngine
+import com.smartsmsplus.notification.SmsNotifier
 import com.smartsmsplus.sms.SmsSender
+import com.smartsmsplus.work.AutoCleanupWorker
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -19,6 +21,7 @@ class AppContainer(context: Context) {
     val contactResolver: ContactResolver = ContactResolver(appContext)
     val simManager: SimManager = SimManager(appContext)
     val ruleEngine: RuleEngine = RuleEngine()
+    val notifier: SmsNotifier = SmsNotifier(appContext)
 
     private val smsSync: TelephonySmsSync = TelephonySmsSync(
         context = appContext,
@@ -55,5 +58,7 @@ class SmartSmsApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        container.notifier.ensureChannels()
+        AutoCleanupWorker.schedule(this)
     }
 }

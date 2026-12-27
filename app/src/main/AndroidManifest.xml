@@ -91,6 +91,11 @@
             android:name=".sms.SmsStatusReceiver"
             android:exported="false" />
 
+        <!-- Notification actions: Copy OTP, Mark Read, Delete -->
+        <receiver
+            android:name=".notification.NotificationActionReceiver"
+            android:exported="false" />
+
         <!-- FileProvider for in-place APK updates downloaded into cache/updates -->
         <provider
             android:name="androidx.core.content.FileProvider"

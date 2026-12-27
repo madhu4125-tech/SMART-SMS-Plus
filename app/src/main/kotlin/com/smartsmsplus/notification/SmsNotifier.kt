@@ -1,0 +1,234 @@
+package com.smartsmsplus.notification
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import com.smartsmsplus.MainActivity
+import com.smartsmsplus.domain.model.Category
+import com.smartsmsplus.sms.DefaultSmsHelper
+
+class SmsNotifier(private val context: Context) {
+
+    fun ensureChannels() {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val channels = listOf(
+            NotificationChannel(
+                CHANNEL_PERSONAL,
+                "Personal",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Messages from contacts and personal numbers"
+            },
+            NotificationChannel(
+                CHANNEL_TRANSACTIONS,
+                "Transactions",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Bank alerts, UPI, and card transactions"
+            },
+            NotificationChannel(
+                CHANNEL_OTP,
+                "OTP & Verification",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Verification codes with quick Copy action"
+            },
+            NotificationChannel(
+                CHANNEL_PROMOTIONS,
+                "Promotions",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Offers and marketing messages (silent by default)"
+                setSound(null, null)
+                enableVibration(false)
+            },
+            NotificationChannel(
+                CHANNEL_SPAM,
+                "Spam",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                description = "Blocked senders and keyword matches (silent by default)"
+                setSound(null, null)
+                enableVibration(false)
+            }
+        )
+        manager.createNotificationChannels(channels)
+    }
+
+    fun showIncomingSms(
+        smsId: Long,
+        threadId: Long,
+        displayName: String,
+        body: String,
+        category: Category,
+        otpCode: String?,
+        autoCopyOtp: Boolean
+    ) {
+        ensureChannels()
+
+        if (category == Category.OTP && !otpCode.isNullOrBlank() && autoCopyOtp) {
+            copyToClipboard(otpCode)
+        }
+
+        if (!DefaultSmsHelper.hasNotificationPermission(context)) return
+
+        val notificationId = notificationIdFor(threadId, smsId, otpCode != null)
+        val channelId = channelFor(category)
+        val isOtpHero = !otpCode.isNullOrBlank()
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_OPEN_CONVERSATION
+            this.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_THREAD_ID, threadId)
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            notificationId,
+            openIntent,
+            flags
+        )
+
+        val builder = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(android.R.drawable.sym_action_chat)
+            .setAutoCancel(true)
+            .setContentIntent(contentPendingIntent)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setGroup("smart_sms_${category.name.lowercase()}")
+
+        if (isOtpHero) {
+            val code = otpCode!!
+            builder
+                .setContentTitle("$code · $displayName")
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body).setBigContentTitle("OTP: $code"))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .addAction(
+                    0,
+                    "Copy $code",
+                    actionPendingIntent(
+                        requestCode = notificationId + 1,
+                        action = NotificationActionReceiver.ACTION_COPY_OTP,
+                        notificationId = notificationId,
+                        smsId = smsId,
+                        threadId = threadId,
+                        otpCode = code
+                    )
+                )
+                .addAction(
+                    0,
+                    "Mark read",
+                    actionPendingIntent(
+                        requestCode = notificationId + 2,
+                        action = NotificationActionReceiver.ACTION_MARK_READ,
+                        notificationId = notificationId,
+                        smsId = smsId,
+                        threadId = threadId
+                    )
+                )
+                .addAction(
+                    0,
+                    "Delete",
+                    actionPendingIntent(
+                        requestCode = notificationId + 3,
+                        action = NotificationActionReceiver.ACTION_DELETE_MESSAGE,
+                        notificationId = notificationId,
+                        smsId = smsId,
+                        threadId = threadId
+                    )
+                )
+        } else {
+            builder
+                .setContentTitle(displayName)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(
+                    when (category) {
+                        Category.PERSONAL, Category.TRANSACTIONS -> NotificationCompat.PRIORITY_HIGH
+                        Category.PROMOTIONS -> NotificationCompat.PRIORITY_LOW
+                        Category.SPAM -> NotificationCompat.PRIORITY_MIN
+                        Category.OTP -> NotificationCompat.PRIORITY_HIGH
+                    }
+                )
+                .addAction(
+                    0,
+                    "Mark read",
+                    actionPendingIntent(
+                        requestCode = notificationId + 2,
+                        action = NotificationActionReceiver.ACTION_MARK_READ,
+                        notificationId = notificationId,
+                        smsId = smsId,
+                        threadId = threadId
+                    )
+                )
+            if (category == Category.PROMOTIONS || category == Category.SPAM) {
+                builder.setSilent(true)
+            }
+        }
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+        }
+    }
+
+    private fun actionPendingIntent(
+        requestCode: Int,
+        action: String,
+        notificationId: Int,
+        smsId: Long,
+        threadId: Long,
+        otpCode: String? = null
+    ): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            this.action = action
+            putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(NotificationActionReceiver.EXTRA_SMS_ID, smsId)
+            putExtra(NotificationActionReceiver.EXTRA_THREAD_ID, threadId)
+            if (otpCode != null) {
+                putExtra(NotificationActionReceiver.EXTRA_OTP_CODE, otpCode)
+            }
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun copyToClipboard(code: String) {
+        val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText("OTP", code))
+    }
+
+    private fun channelFor(category: Category): String = when (category) {
+        Category.PERSONAL -> CHANNEL_PERSONAL
+        Category.TRANSACTIONS -> CHANNEL_TRANSACTIONS
+        Category.OTP -> CHANNEL_OTP
+        Category.PROMOTIONS -> CHANNEL_PROMOTIONS
+        Category.SPAM -> CHANNEL_SPAM
+    }
+
+    private fun notificationIdFor(threadId: Long, smsId: Long, isOtp: Boolean): Int {
+        // Give each OTP its own notification card so back-to-back codes don't overwrite each other.
+        val seed = if (isOtp) smsId else threadId
+        return ((seed xor (seed ushr 32)).toInt() and 0x0FFFFFFF) * 4 + 1000
+    }
+
+    companion object {
+        const val CHANNEL_PERSONAL = "channel_personal"
+        const val CHANNEL_TRANSACTIONS = "channel_transactions"
+        const val CHANNEL_OTP = "channel_otp"
+        const val CHANNEL_PROMOTIONS = "channel_promotions"
+        const val CHANNEL_SPAM = "channel_spam"
+
+        const val ACTION_OPEN_CONVERSATION = "com.smartsmsplus.ACTION_OPEN_CONVERSATION"
+        const val EXTRA_THREAD_ID = "extra_thread_id"
+    }
+}

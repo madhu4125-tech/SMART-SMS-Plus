@@ -11,6 +11,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -25,6 +26,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.smartsmsplus.data.prefs.UserPrefs
+import com.smartsmsplus.domain.cleanup.RetentionConfig
+import com.smartsmsplus.notification.SmsNotifier
 import com.smartsmsplus.sms.DefaultSmsHelper
 import com.smartsmsplus.ui.conversation.ConversationScreen
 import com.smartsmsplus.ui.conversation.ConversationViewModel
@@ -36,6 +39,8 @@ import com.smartsmsplus.ui.theme.SmartSmsTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val pendingNotificationThreadId = mutableLongStateOf(-1L)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -44,6 +49,7 @@ class MainActivity : ComponentActivity() {
         val container = app.container
         val smsLaunchRecipient = extractRecipientFromIntent(intent)
         val smsLaunchBody = intent?.getStringExtra("sms_body").orEmpty()
+        captureNotificationThreadId(intent)
 
         setContent {
             val prefs by container.prefsRepository.prefsFlow.collectAsStateWithLifecycle(
@@ -81,6 +87,17 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.RequestPermission()
             ) { granted ->
                 hasNotifications = granted || DefaultSmsHelper.hasNotificationPermission(this)
+            }
+
+            val notificationThreadId by pendingNotificationThreadId
+            LaunchedEffect(notificationThreadId) {
+                if (notificationThreadId > 0L) {
+                    val target = notificationThreadId
+                    pendingNotificationThreadId.longValue = -1L
+                    navController.navigate("conversation/$target") {
+                        launchSingleTop = true
+                    }
+                }
             }
 
             LaunchedEffect(Unit) {
@@ -203,10 +220,46 @@ class MainActivity : ComponentActivity() {
                             },
                             onDynamicColorChange = { enabled ->
                                 scope.launch { container.prefsRepository.setUseDynamicColor(enabled) }
+                            },
+                            onOtpAutoCopyChange = { enabled ->
+                                scope.launch { container.prefsRepository.setOtpAutoCopy(enabled) }
+                            },
+                            onOtpRetentionChange = { hours ->
+                                scope.launch { container.prefsRepository.setOtpRetentionHours(hours) }
+                            },
+                            onPromoRetentionChange = { days ->
+                                scope.launch { container.prefsRepository.setPromoRetentionDays(days) }
+                            },
+                            onSpamRetentionChange = { days ->
+                                scope.launch { container.prefsRepository.setSpamRetentionDays(days) }
+                            },
+                            onRunCleanupNow = {
+                                container.smsRepository.runAutoCleanup(
+                                    RetentionConfig(
+                                        otpRetentionHours = prefs.otpRetentionHours,
+                                        promoRetentionDays = prefs.promoRetentionDays,
+                                        spamRetentionDays = prefs.spamRetentionDays
+                                    )
+                                )
                             }
                         )
                     }
                 }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureNotificationThreadId(intent)
+    }
+
+    private fun captureNotificationThreadId(intent: Intent?) {
+        if (intent?.action == SmsNotifier.ACTION_OPEN_CONVERSATION) {
+            val id = intent.getLongExtra(SmsNotifier.EXTRA_THREAD_ID, -1L)
+            if (id > 0L) {
+                pendingNotificationThreadId.longValue = id
             }
         }
     }
