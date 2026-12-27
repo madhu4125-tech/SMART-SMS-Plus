@@ -20,6 +20,63 @@ import com.smartsmsplus.domain.model.DisplayFormatters
 import com.smartsmsplus.domain.model.SmsDirection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Tracks per-part sent/delivered callbacks for multipart SMS so failures in early parts
+ * are never masked by a successful final part.
+ */
+object MultipartStatusTracker {
+    private data class PartState(
+        val totalParts: Int,
+        val sentOk: MutableSet<Int> = mutableSetOf(),
+        val deliveredOk: MutableSet<Int> = mutableSetOf(),
+        var anyFailed: Boolean = false
+    )
+
+    private val states = ConcurrentHashMap<Long, PartState>()
+
+    fun recordSent(smsId: Long, partIndex: Int, totalParts: Int, ok: Boolean): DeliveryStatus? {
+        if (totalParts <= 1) {
+            states.remove(smsId)
+            return if (ok) DeliveryStatus.SENT else DeliveryStatus.FAILED
+        }
+        val state = states.computeIfAbsent(smsId) { PartState(totalParts) }
+        synchronized(state) {
+            if (!ok) {
+                state.anyFailed = true
+                return DeliveryStatus.FAILED
+            }
+            if (state.anyFailed) return null
+            state.sentOk.add(partIndex)
+            return if (state.sentOk.size >= state.totalParts) DeliveryStatus.SENT else null
+        }
+    }
+
+    fun recordDelivered(smsId: Long, partIndex: Int, totalParts: Int, ok: Boolean): DeliveryStatus? {
+        if (totalParts <= 1) {
+            states.remove(smsId)
+            return if (ok) DeliveryStatus.DELIVERED else DeliveryStatus.SENT
+        }
+        val state = states.computeIfAbsent(smsId) { PartState(totalParts) }
+        synchronized(state) {
+            if (state.anyFailed) return null
+            if (ok) {
+                state.deliveredOk.add(partIndex)
+            }
+            if (state.deliveredOk.size >= state.totalParts) {
+                states.remove(smsId)
+                return DeliveryStatus.DELIVERED
+            }
+            return null
+        }
+    }
+
+    fun clear(smsId: Long) {
+        states.remove(smsId)
+    }
+}
 
 class SmsSender(
     private val context: Context,
@@ -48,7 +105,9 @@ class SmsSender(
 
         val threadId = runCatching {
             Telephony.Threads.getOrCreateThreadId(context, address)
-        }.getOrDefault(address.hashCode().toLong())
+        }.getOrElse { err ->
+            return@withContext Result.failure(IllegalStateException("Could not resolve SMS thread", err))
+        }
 
         val values = ContentValues().apply {
             put(Telephony.Sms.ADDRESS, address)
@@ -64,8 +123,14 @@ class SmsSender(
 
         val insertedUri = runCatching {
             context.contentResolver.insert(Telephony.Sms.CONTENT_URI, values)
-        }.getOrNull()
-        val smsId = insertedUri?.let { ContentUris.parseId(it) } ?: timestamp
+        }.getOrNull() ?: return@withContext Result.failure(
+            IllegalStateException("Could not save outgoing message to SMS provider")
+        )
+        val smsId = runCatching { ContentUris.parseId(insertedUri) }.getOrNull()
+            ?.takeIf { it > 0L }
+            ?: return@withContext Result.failure(
+                IllegalStateException("SMS provider returned an invalid message ID")
+            )
 
         val existingThread = threadDao.getById(threadId)
         val displayName = existingThread?.displayName ?: contactResolver.resolveDisplayName(address)
@@ -108,42 +173,42 @@ class SmsSender(
         runCatching {
             val smsManager = getSmsManager(effectiveSubId)
             val parts = smsManager.divideMessage(text)
+            val totalParts = parts.size.coerceAtLeast(1)
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
-            val sentIntent = PendingIntent.getBroadcast(
-                context,
-                smsId.toInt(),
-                Intent(context, SmsStatusReceiver::class.java).apply {
-                    action = SmsStatusReceiver.ACTION_SMS_SENT
-                    putExtra(SmsStatusReceiver.EXTRA_SMS_ID, smsId)
-                },
-                flags
-            )
-            val deliveredIntent = PendingIntent.getBroadcast(
-                context,
-                smsId.toInt() + 100_000,
-                Intent(context, SmsStatusReceiver::class.java).apply {
-                    action = SmsStatusReceiver.ACTION_SMS_DELIVERED
-                    putExtra(SmsStatusReceiver.EXTRA_SMS_ID, smsId)
-                },
-                flags
-            )
-
-            if (parts.size <= 1) {
-                smsManager.sendTextMessage(address, null, text, sentIntent, deliveredIntent)
-            } else {
-                val sentList = ArrayList<PendingIntent?>(parts.size).apply {
-                    repeat(parts.size - 1) { add(null) }
-                    add(sentIntent)
+            fun buildStatusPendingIntent(action: String, partIndex: Int): PendingIntent {
+                val requestCode = requestCodeCounter.getAndUpdate { cur ->
+                    if (cur >= Int.MAX_VALUE - 1) 1 else cur + 1
                 }
-                val deliveredList = ArrayList<PendingIntent?>(parts.size).apply {
-                    repeat(parts.size - 1) { add(null) }
-                    add(deliveredIntent)
+                val intent = Intent(context, SmsStatusReceiver::class.java).apply {
+                    this.action = action
+                    putExtra(SmsStatusReceiver.EXTRA_SMS_ID, smsId)
+                    putExtra(SmsStatusReceiver.EXTRA_PART_INDEX, partIndex)
+                    putExtra(SmsStatusReceiver.EXTRA_PART_COUNT, totalParts)
+                }
+                return PendingIntent.getBroadcast(context, requestCode, intent, flags)
+            }
+
+            if (totalParts <= 1) {
+                smsManager.sendTextMessage(
+                    address,
+                    null,
+                    text,
+                    buildStatusPendingIntent(SmsStatusReceiver.ACTION_SMS_SENT, 0),
+                    buildStatusPendingIntent(SmsStatusReceiver.ACTION_SMS_DELIVERED, 0)
+                )
+            } else {
+                val sentList = ArrayList<PendingIntent>(totalParts)
+                val deliveredList = ArrayList<PendingIntent>(totalParts)
+                for (i in 0 until totalParts) {
+                    sentList.add(buildStatusPendingIntent(SmsStatusReceiver.ACTION_SMS_SENT, i))
+                    deliveredList.add(buildStatusPendingIntent(SmsStatusReceiver.ACTION_SMS_DELIVERED, i))
                 }
                 smsManager.sendMultipartTextMessage(address, null, parts, sentList, deliveredList)
             }
             threadId
         }.onFailure {
+            MultipartStatusTracker.clear(smsId)
             messageDao.updateStatus(smsId, DeliveryStatus.FAILED.code)
         }
     }
@@ -163,5 +228,9 @@ class SmsSender(
                 SmsManager.getDefault()
             }
         }
+    }
+
+    companion object {
+        private val requestCodeCounter = AtomicInteger(10_000)
     }
 }

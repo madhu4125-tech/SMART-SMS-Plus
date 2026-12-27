@@ -17,16 +17,24 @@ class SmsStatusReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val smsId = intent.getLongExtra(EXTRA_SMS_ID, -1L)
         if (smsId <= 0L) return
+        val partIndex = intent.getIntExtra(EXTRA_PART_INDEX, 0)
+        val partCount = intent.getIntExtra(EXTRA_PART_COUNT, 1)
 
         val newStatus = when (intent.action) {
-            ACTION_SMS_SENT -> {
-                if (resultCode == Activity.RESULT_OK) DeliveryStatus.SENT else DeliveryStatus.FAILED
-            }
-            ACTION_SMS_DELIVERED -> {
-                if (resultCode == Activity.RESULT_OK) DeliveryStatus.DELIVERED else DeliveryStatus.SENT
-            }
+            ACTION_SMS_SENT -> MultipartStatusTracker.recordSent(
+                smsId = smsId,
+                partIndex = partIndex,
+                totalParts = partCount,
+                ok = resultCode == Activity.RESULT_OK
+            )
+            ACTION_SMS_DELIVERED -> MultipartStatusTracker.recordDelivered(
+                smsId = smsId,
+                partIndex = partIndex,
+                totalParts = partCount,
+                ok = resultCode == Activity.RESULT_OK
+            )
             else -> return
-        }
+        } ?: return
 
         val pendingResult = goAsync()
         val app = context.applicationContext as SmartSmsApp
@@ -56,5 +64,7 @@ class SmsStatusReceiver : BroadcastReceiver() {
         const val ACTION_SMS_SENT = "com.smartsmsplus.ACTION_SMS_SENT"
         const val ACTION_SMS_DELIVERED = "com.smartsmsplus.ACTION_SMS_DELIVERED"
         const val EXTRA_SMS_ID = "extra_sms_id"
+        const val EXTRA_PART_INDEX = "extra_part_index"
+        const val EXTRA_PART_COUNT = "extra_part_count"
     }
 }
