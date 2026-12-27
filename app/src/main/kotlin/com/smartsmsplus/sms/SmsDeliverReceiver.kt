@@ -17,6 +17,7 @@ import com.smartsmsplus.domain.model.DisplayFormatters
 import com.smartsmsplus.domain.model.SmsDirection
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 
 /**
@@ -80,40 +81,42 @@ class SmsDeliverReceiver : BroadcastReceiver() {
 
                     val displayName = app.container.contactResolver.resolveDisplayName(address)
 
-                    db.withTransaction {
-                        val existingThread = db.threadDao().getById(threadId)
-                        db.threadDao().upsert(
-                            ThreadEntity(
-                                threadId = threadId,
-                                rawAddress = address,
-                                normalizedSender = DisplayFormatters.normalizeSenderKey(address),
-                                displayName = displayName,
-                                category = result.category.name,
-                                snippet = body.replace('\n', ' ').trim(),
-                                lastMessageAt = timestamp,
-                                unreadCount = (existingThread?.unreadCount ?: 0) + 1,
-                                isPinned = existingThread?.isPinned ?: false,
-                                preferredSubId = if (subId > 0) subId else (existingThread?.preferredSubId ?: -1),
-                                lastOtpCode = result.otpCode ?: existingThread?.lastOtpCode
+                    app.container.smsSync.dbMutex.withLock {
+                        db.withTransaction {
+                            val existingThread = db.threadDao().getById(threadId)
+                            db.threadDao().upsert(
+                                ThreadEntity(
+                                    threadId = threadId,
+                                    rawAddress = address,
+                                    normalizedSender = DisplayFormatters.normalizeSenderKey(address),
+                                    displayName = displayName,
+                                    category = result.category.name,
+                                    snippet = body.replace('\n', ' ').trim(),
+                                    lastMessageAt = timestamp,
+                                    unreadCount = (existingThread?.unreadCount ?: 0) + 1,
+                                    isPinned = existingThread?.isPinned ?: false,
+                                    preferredSubId = if (subId > 0) subId else (existingThread?.preferredSubId ?: -1),
+                                    lastOtpCode = result.otpCode ?: existingThread?.lastOtpCode
+                                )
                             )
-                        )
-                        db.messageDao().upsert(
-                            MessageEntity(
-                                smsId = smsId,
-                                threadId = threadId,
-                                address = address,
-                                body = body,
-                                timestamp = timestamp,
-                                direction = SmsDirection.INCOMING.code,
-                                status = DeliveryStatus.NONE.code,
-                                isRead = false,
-                                isStarred = false,
-                                subId = subId,
-                                category = result.category.name,
-                                otpCode = result.otpCode,
-                                matchReason = result.matchReason
+                            db.messageDao().upsert(
+                                MessageEntity(
+                                    smsId = smsId,
+                                    threadId = threadId,
+                                    address = address,
+                                    body = body,
+                                    timestamp = timestamp,
+                                    direction = SmsDirection.INCOMING.code,
+                                    status = DeliveryStatus.NONE.code,
+                                    isRead = false,
+                                    isStarred = false,
+                                    subId = subId,
+                                    category = result.category.name,
+                                    otpCode = result.otpCode,
+                                    matchReason = result.matchReason
+                                )
                             )
-                        )
+                        }
                     }
 
                     runCatching {

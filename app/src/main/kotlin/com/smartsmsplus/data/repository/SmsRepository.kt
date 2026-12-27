@@ -309,13 +309,16 @@ class SmsRepository(
     suspend fun retryFailedSms(message: SmsMessage, fallbackSubId: Int): Result<Long> =
         withContext(Dispatchers.IO) {
             val targetSubId = if (message.subId > 0) message.subId else fallbackSubId
-            // Remove the old failed row before re-sending so the thread stays clean.
-            runCatching {
-                val uri = ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, message.smsId)
-                context.contentResolver.delete(uri, null, null)
+            val sendResult = smsSender.sendSms(message.address, message.body, targetSubId)
+            if (sendResult.isSuccess) {
+                // Only remove the old failed row after the replacement send succeeded.
+                runCatching {
+                    val uri = ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, message.smsId)
+                    context.contentResolver.delete(uri, null, null)
+                }
+                messageDao.deleteById(message.smsId)
             }
-            messageDao.deleteById(message.smsId)
-            smsSender.sendSms(message.address, message.body, targetSubId)
+            sendResult
         }
 
     private suspend fun recomputeThreadSummary(threadId: Long) {

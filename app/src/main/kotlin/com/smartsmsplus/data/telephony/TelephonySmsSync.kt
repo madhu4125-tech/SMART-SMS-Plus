@@ -21,6 +21,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class TelephonySmsSync(
@@ -31,6 +33,9 @@ class TelephonySmsSync(
     private val contactResolver: ContactResolver,
     private val ruleEngine: RuleEngine
 ) {
+    /** Serializes sync batches against incoming SMS Room transactions to prevent lost/stale unread counts. */
+    val dbMutex: Mutex = Mutex()
+
     private val _syncState = MutableStateFlow(SyncState())
     val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
 
@@ -47,54 +52,56 @@ class TelephonySmsSync(
      */
     suspend fun syncInbox(forceFull: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         if (!hasReadSmsPermission()) return@withContext false
-        if (_syncState.value.isSyncing) return@withContext false
+        if (!dbMutex.tryLock()) return@withContext false
 
-        if (forceFull) {
-            contactResolver.clearCache()
-        }
-
-        val lastTimestamp = if (forceFull) 0L else (messageDao.getMaxTimestamp() ?: 0L)
-        val selection = if (lastTimestamp > 0L) "${Telephony.Sms.DATE} > ?" else null
-        val selectionArgs = if (lastTimestamp > 0L) arrayOf(lastTimestamp.toString()) else null
-
-        val projection = arrayOf(
-            Telephony.Sms._ID,
-            Telephony.Sms.THREAD_ID,
-            Telephony.Sms.ADDRESS,
-            Telephony.Sms.BODY,
-            Telephony.Sms.DATE,
-            Telephony.Sms.TYPE,
-            Telephony.Sms.STATUS,
-            Telephony.Sms.READ,
-            Telephony.Sms.SUBSCRIPTION_ID
-        )
-
-        val manualOverrides = ruleDao.getAllSenderRules()
-            .associate { it.normalizedSender to Category.fromStored(it.category) }
-        val blockedKeywords = ruleDao.getAllBlockedKeywords()
-            .map { BlockedKeywordRule(it.keyword, it.isRegex) }
-        val existingThreads = mutableMapOf<Long, ThreadEntity>()
-        val existingStarred = messageDao.getStarredIds().toHashSet()
-        val recentOtpCutoff = System.currentTimeMillis() - RECENT_OTP_WINDOW_MS
-
-        val cursor = runCatching {
-            context.contentResolver.query(
-                Telephony.Sms.CONTENT_URI,
-                projection,
-                selection,
-                selectionArgs,
-                "${Telephony.Sms.DATE} ASC"
-            )
-        }.getOrNull() ?: return@withContext false
-
-        cursor.use { c ->
-            val total = c.count
-            if (total == 0) {
-                if (!forceFull) reconcileWithProvider()
-                return@withContext true
+        try {
+            if (forceFull) {
+                contactResolver.clearCache()
             }
 
-            _syncState.value = SyncState(isSyncing = true, importedCount = 0, totalCount = total)
+            val lastTimestamp = if (forceFull) 0L else (messageDao.getMaxTimestamp() ?: 0L)
+            // Use >= (not >) so messages arriving within the same millisecond are never missed.
+            val selection = if (lastTimestamp > 0L) "${Telephony.Sms.DATE} >= ?" else null
+            val selectionArgs = if (lastTimestamp > 0L) arrayOf(lastTimestamp.toString()) else null
+
+            val projection = arrayOf(
+                Telephony.Sms._ID,
+                Telephony.Sms.THREAD_ID,
+                Telephony.Sms.ADDRESS,
+                Telephony.Sms.BODY,
+                Telephony.Sms.DATE,
+                Telephony.Sms.TYPE,
+                Telephony.Sms.STATUS,
+                Telephony.Sms.READ,
+                Telephony.Sms.SUBSCRIPTION_ID
+            )
+
+            val manualOverrides = ruleDao.getAllSenderRules()
+                .associate { it.normalizedSender to Category.fromStored(it.category) }
+            val blockedKeywords = ruleDao.getAllBlockedKeywords()
+                .map { BlockedKeywordRule(it.keyword, it.isRegex) }
+            val existingThreads = mutableMapOf<Long, ThreadEntity>()
+            val existingStarred = messageDao.getStarredIds().toHashSet()
+            val recentOtpCutoff = System.currentTimeMillis() - RECENT_OTP_WINDOW_MS
+
+            val cursor = runCatching {
+                context.contentResolver.query(
+                    Telephony.Sms.CONTENT_URI,
+                    projection,
+                    selection,
+                    selectionArgs,
+                    "${Telephony.Sms.DATE} ASC"
+                )
+            }.getOrNull() ?: return@withContext false
+
+            cursor.use { c ->
+                val total = c.count
+                if (total == 0) {
+                    if (!forceFull) reconcileLocked()
+                    return@withContext true
+                }
+
+                _syncState.value = SyncState(isSyncing = true, importedCount = 0, totalCount = total)
 
             val idIdx = c.getColumnIndexOrThrow(Telephony.Sms._ID)
             val threadIdx = c.getColumnIndexOrThrow(Telephony.Sms.THREAD_ID)
@@ -226,15 +233,21 @@ class TelephonySmsSync(
                 msgBatch.clear()
             }
 
-            _syncState.value = SyncState(
-                isSyncing = false,
-                importedCount = total,
-                totalCount = total
-            )
-            if (!forceFull) {
-                reconcileWithProvider()
+                _syncState.value = SyncState(
+                    isSyncing = false,
+                    importedCount = total,
+                    totalCount = total
+                )
+                if (!forceFull) {
+                    reconcileLocked()
+                }
+                true
             }
-            true
+        } finally {
+            if (_syncState.value.isSyncing) {
+                _syncState.value = _syncState.value.copy(isSyncing = false)
+            }
+            dbMutex.unlock()
         }
     }
 
@@ -244,7 +257,15 @@ class TelephonySmsSync(
      */
     suspend fun reconcileWithProvider(): Boolean = withContext(Dispatchers.IO) {
         if (!hasReadSmsPermission()) return@withContext false
+        if (!dbMutex.tryLock()) return@withContext false
+        try {
+            reconcileLocked()
+        } finally {
+            dbMutex.unlock()
+        }
+    }
 
+    private suspend fun reconcileLocked(): Boolean {
         val providerStates = HashMap<Long, Boolean>()
         val cursor = runCatching {
             context.contentResolver.query(
@@ -254,7 +275,7 @@ class TelephonySmsSync(
                 null,
                 null
             )
-        }.getOrNull() ?: return@withContext false
+        }.getOrNull() ?: return false
 
         cursor.use { c ->
             val idIdx = c.getColumnIndexOrThrow(Telephony.Sms._ID)
@@ -293,7 +314,7 @@ class TelephonySmsSync(
                 threadDao.setUnreadCount(threadId, messageDao.countUnreadInThread(threadId))
             }
         }
-        true
+        return true
     }
 
     private suspend fun flushBatch(
@@ -305,6 +326,10 @@ class TelephonySmsSync(
         }
         if (messages.isNotEmpty()) {
             messageDao.upsertAll(messages)
+        }
+        // Recompute unread counts from the persisted messages so interrupted syncs never drift.
+        messages.map { it.threadId }.distinct().forEach { tid ->
+            threadDao.setUnreadCount(tid, messageDao.countUnreadInThread(tid))
         }
     }
 
