@@ -276,6 +276,27 @@ class SmsNotifier(private val context: Context) {
         }
     }
 
+    fun showMmsUnsupportedNotice() {
+        ensureChannels()
+        if (!DefaultSmsHelper.hasNotificationPermission(context)) return
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_OTHERS)
+            .setSmallIcon(android.R.drawable.sym_action_chat)
+            .setContentTitle("MMS message not supported")
+            .setContentText("An MMS or group message arrived. SMART SMS+ currently supports SMS only.")
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText("An MMS or group message arrived. SMART SMS+ currently supports SMS only.")
+            )
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(MMS_NOTICE_NOTIFICATION_ID, notification)
+        }
+    }
+
     private fun actionPendingIntent(
         requestCode: Int,
         action: String,
@@ -344,5 +365,6 @@ class SmsNotifier(private val context: Context) {
         const val EXTRA_THREAD_ID = "extra_thread_id"
         const val EXTRA_FOCUS_SMS_ID = "extra_focus_sms_id"
         const val EXTRA_OPEN_REMINDERS = "extra_open_reminders"
+        private const val MMS_NOTICE_NOTIFICATION_ID = 88_001
     }
 }
