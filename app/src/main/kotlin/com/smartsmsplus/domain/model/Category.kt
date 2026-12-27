@@ -4,6 +4,7 @@ enum class Category(val displayName: String) {
     PERSONAL("Personal"),
     TRANSACTIONS("Transactions"),
     OTP("OTP"),
+    OTHERS("Others"),
     PROMOTIONS("Promotions"),
     SPAM("Spam");
 
@@ -18,6 +19,7 @@ enum class InboxFilter(val label: String, val category: Category?) {
     PERSONAL("Personal", Category.PERSONAL),
     TRANSACTIONS("Transactions", Category.TRANSACTIONS),
     OTP("OTP", Category.OTP),
+    OTHERS("Others", Category.OTHERS),
     PROMOTIONS("Promotions", Category.PROMOTIONS),
     SPAM("Spam", Category.SPAM)
 }

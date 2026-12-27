@@ -17,8 +17,8 @@ data class BlockedKeywordRule(
 enum class DltSuffixHint(val suffix: String, val category: Category, val label: String) {
     PROMOTIONAL("P", Category.PROMOTIONS, "Promotional"),
     TRANSACTIONAL("T", Category.TRANSACTIONS, "Transactional"),
-    SERVICE("S", Category.TRANSACTIONS, "Service"),
-    GOVERNMENT("G", Category.TRANSACTIONS, "Government");
+    SERVICE("S", Category.OTHERS, "Service"),
+    GOVERNMENT("G", Category.OTHERS, "Government");
 
     companion object {
         private val suffixRegex = Regex("^[A-Za-z]{2}-[A-Za-z0-9]+-([PTSGptsg])$")
@@ -180,13 +180,13 @@ class RuleEngine {
         // 7. Utility, gas, power, rail/IRCTC, courier & service updates from non-numeric senders.
         if (serviceUtilityRegex.containsMatchIn(body) || serviceUtilityRegex.containsMatchIn(normalizedSender)) {
             return CategorizationResult(
-                category = Category.TRANSACTIONS,
+                category = Category.OTHERS,
                 otpCode = null,
                 matchReason = "Matched: Service / utility update"
             )
         }
 
-        // 8. India DLT suffix hint tie-breaker (-P -> Promotions, -T/-S/-G -> Transactions).
+        // 8. India DLT suffix hint tie-breaker (-P -> Promotions, -T -> Transactions, -S/-G -> Others).
         DltSuffixHint.parse(rawAddress)?.let { hint ->
             return CategorizationResult(
                 category = hint.category,

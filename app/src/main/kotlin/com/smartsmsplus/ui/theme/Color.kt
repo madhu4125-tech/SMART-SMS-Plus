@@ -40,6 +40,7 @@ fun categoryAvatarColors(category: Category, isDark: Boolean): CategoryAvatarCol
             Category.PERSONAL -> CategoryAvatarColors(Color(0xFF162E47), Color(0xFF7CB9FF))
             Category.TRANSACTIONS -> CategoryAvatarColors(Color(0xFF123326), Color(0xFF66D9A3))
             Category.OTP -> CategoryAvatarColors(Color(0xFF3B2908), Color(0xFFFFC04D))
+            Category.OTHERS -> CategoryAvatarColors(Color(0xFF11323A), Color(0xFF5FD4E6))
             Category.PROMOTIONS -> CategoryAvatarColors(Color(0xFF2B1B3D), Color(0xFFC999FF))
             Category.SPAM -> CategoryAvatarColors(Color(0xFF22252A), Color(0xFF9AA0A6))
         }
@@ -48,6 +49,7 @@ fun categoryAvatarColors(category: Category, isDark: Boolean): CategoryAvatarCol
             Category.PERSONAL -> CategoryAvatarColors(Color(0xFFDCEBFF), Color(0xFF1456A8))
             Category.TRANSACTIONS -> CategoryAvatarColors(Color(0xFFD8F3E5), Color(0xFF0D6E43))
             Category.OTP -> CategoryAvatarColors(Color(0xFFFFEDC2), Color(0xFF9A5B00))
+            Category.OTHERS -> CategoryAvatarColors(Color(0xFFD6F2F6), Color(0xFF006978))
             Category.PROMOTIONS -> CategoryAvatarColors(Color(0xFFEFE3FF), Color(0xFF6A2C91))
             Category.SPAM -> CategoryAvatarColors(Color(0xFFE9ECEF), Color(0xFF5F6368))
         }

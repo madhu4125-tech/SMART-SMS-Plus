@@ -27,10 +27,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.Rule
 import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.MarkEmailRead
 import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.Menu
@@ -266,23 +266,16 @@ fun InboxScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = onToggleUnreadOnly) {
-                            Icon(
-                                imageVector = Icons.Outlined.FilterList,
-                                contentDescription = "Toggle unread filter",
-                                tint = if (state.unreadOnly) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                        }
                         Box {
                             IconButton(onClick = { showTabMenu = true }) {
                                 Icon(
                                     imageVector = Icons.Outlined.MoreVert,
                                     contentDescription = "Tab actions",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = if (state.unreadOnly) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
                                 )
                             }
                             DropdownMenu(
@@ -294,6 +287,24 @@ fun InboxScreen(
                                     onClick = {
                                         showTabMenu = false
                                         onMarkCurrentTabRead()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Unread only") },
+                                    trailingIcon = if (state.unreadOnly) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Check,
+                                                contentDescription = "Active",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        showTabMenu = false
+                                        onToggleUnreadOnly()
                                     }
                                 )
                                 if (canCleanupTab) {
@@ -310,7 +321,7 @@ fun InboxScreen(
                     }
                 }
 
-                // Leading All pill + 5 category pills
+                // Leading All pill + 6 category pills
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -323,6 +334,31 @@ fun InboxScreen(
                             selected = selected,
                             unreadCount = unreadCount,
                             onClick = { onSelectFilter(filter) }
+                        )
+                    }
+                }
+
+                if (state.unreadOnly) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Showing unread only in ${state.selectedFilter.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Show all",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clickable(onClick = onToggleUnreadOnly)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }

@@ -88,6 +88,6 @@ class PrefsRepository(private val context: Context) {
     }
 
     companion object {
-        const val CURRENT_CATEGORIZER_VERSION = 2
+        const val CURRENT_CATEGORIZER_VERSION = 3
     }
 }

@@ -59,9 +59,8 @@ class SmsRepository(
     fun observeMessages(threadId: Long): Flow<List<SmsMessage>> =
         messageDao.observeForThread(threadId).map { rows -> rows.map { it.toDomain() } }
 
-    suspend fun syncInbox(forceFull: Boolean = false) {
+    suspend fun syncInbox(forceFull: Boolean = false): Boolean =
         smsSync.syncInbox(forceFull)
-    }
 
     suspend fun markThreadRead(threadId: Long, isRead: Boolean = true) = withContext(Dispatchers.IO) {
         messageDao.setThreadRead(threadId, isRead = isRead)

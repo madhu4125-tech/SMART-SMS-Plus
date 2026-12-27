@@ -45,9 +45,13 @@ class TelephonySmsSync(
      * applying the hybrid RuleEngine (manual overrides, blocked keywords + safety lift,
      * OTP extraction, transactions, saved contacts, promos, DLT hints).
      */
-    suspend fun syncInbox(forceFull: Boolean = false) = withContext(Dispatchers.IO) {
-        if (!hasReadSmsPermission()) return@withContext
-        if (_syncState.value.isSyncing) return@withContext
+    suspend fun syncInbox(forceFull: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        if (!hasReadSmsPermission()) return@withContext false
+        if (_syncState.value.isSyncing) return@withContext false
+
+        if (forceFull) {
+            contactResolver.clearCache()
+        }
 
         val lastTimestamp = if (forceFull) 0L else (messageDao.getMaxTimestamp() ?: 0L)
         val selection = if (lastTimestamp > 0L) "${Telephony.Sms.DATE} > ?" else null
@@ -81,11 +85,11 @@ class TelephonySmsSync(
                 selectionArgs,
                 "${Telephony.Sms.DATE} ASC"
             )
-        }.getOrNull() ?: return@withContext
+        }.getOrNull() ?: return@withContext false
 
         cursor.use { c ->
             val total = c.count
-            if (total == 0) return@withContext
+            if (total == 0) return@withContext true
 
             _syncState.value = SyncState(isSyncing = true, importedCount = 0, totalCount = total)
 
@@ -224,6 +228,7 @@ class TelephonySmsSync(
                 importedCount = total,
                 totalCount = total
             )
+            true
         }
     }
 

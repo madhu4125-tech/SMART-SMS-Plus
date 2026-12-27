@@ -179,7 +179,7 @@ class RuleEngineTest {
             manualOverrides = emptyMap(),
             blockedKeywords = emptyList()
         )
-        assertEquals(Category.TRANSACTIONS, govt.category)
+        assertEquals(Category.OTHERS, govt.category)
         assertTrue(govt.matchReason.contains("-G"))
 
         val service = engine.categorize(
@@ -189,12 +189,12 @@ class RuleEngineTest {
             manualOverrides = emptyMap(),
             blockedKeywords = emptyList()
         )
-        assertEquals(Category.TRANSACTIONS, service.category)
+        assertEquals(Category.OTHERS, service.category)
         assertTrue(service.matchReason.contains("-S"))
     }
 
     @Test
-    fun classifiesUtilitiesIrctcAndHpGasUnderTransactionsNeverPersonal() {
+    fun classifiesUtilitiesIrctcAndHpGasUnderOthersNotPersonalOrTransactions() {
         val powerBill = engine.categorize(
             rawAddress = "VK-BESCOM-S",
             body = "Dear Consumer, scheduled power supply maintenance in your area tomorrow 10 AM to 2 PM.",
@@ -202,7 +202,7 @@ class RuleEngineTest {
             manualOverrides = emptyMap(),
             blockedKeywords = emptyList()
         )
-        assertEquals(Category.TRANSACTIONS, powerBill.category)
+        assertEquals(Category.OTHERS, powerBill.category)
 
         val irctc = engine.categorize(
             rawAddress = "AD-IRCTCI",
@@ -211,7 +211,7 @@ class RuleEngineTest {
             manualOverrides = emptyMap(),
             blockedKeywords = emptyList()
         )
-        assertEquals(Category.TRANSACTIONS, irctc.category)
+        assertEquals(Category.OTHERS, irctc.category)
 
         val hpGas = engine.categorize(
             rawAddress = "VM-HPGASL",
@@ -220,7 +220,7 @@ class RuleEngineTest {
             manualOverrides = emptyMap(),
             blockedKeywords = emptyList()
         )
-        assertEquals(Category.TRANSACTIONS, hpGas.category)
+        assertEquals(Category.OTHERS, hpGas.category)
 
         val unknownAlpha = engine.categorize(
             rawAddress = "VK-UNKNOWN",

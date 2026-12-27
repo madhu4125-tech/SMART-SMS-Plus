@@ -26,9 +26,9 @@ class DisplayFormattersTest {
     }
 
     @Test
-    fun inboxFiltersIncludeAllPlusFiveCategories() {
-        assertEquals(6, InboxFilter.entries.size)
+    fun inboxFiltersIncludeAllPlusSixCategories() {
+        assertEquals(7, InboxFilter.entries.size)
         assertEquals(null, InboxFilter.ALL.category)
-        assertEquals(5, Category.entries.size)
+        assertEquals(6, Category.entries.size)
     }
 }

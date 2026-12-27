@@ -40,6 +40,13 @@ class SmsNotifier(private val context: Context) {
                 description = "Verification codes with quick Copy action"
             },
             NotificationChannel(
+                CHANNEL_OTHERS,
+                "Others",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Utility, gas, rail/IRCTC, delivery, and government alerts"
+            },
+            NotificationChannel(
                 CHANNEL_PROMOTIONS,
                 "Promotions",
                 NotificationManager.IMPORTANCE_LOW
@@ -151,6 +158,7 @@ class SmsNotifier(private val context: Context) {
                 .setPriority(
                     when (category) {
                         Category.PERSONAL, Category.TRANSACTIONS -> NotificationCompat.PRIORITY_HIGH
+                        Category.OTHERS -> NotificationCompat.PRIORITY_DEFAULT
                         Category.PROMOTIONS -> NotificationCompat.PRIORITY_LOW
                         Category.SPAM -> NotificationCompat.PRIORITY_MIN
                         Category.OTP -> NotificationCompat.PRIORITY_HIGH
@@ -211,6 +219,7 @@ class SmsNotifier(private val context: Context) {
         Category.PERSONAL -> CHANNEL_PERSONAL
         Category.TRANSACTIONS -> CHANNEL_TRANSACTIONS
         Category.OTP -> CHANNEL_OTP
+        Category.OTHERS -> CHANNEL_OTHERS
         Category.PROMOTIONS -> CHANNEL_PROMOTIONS
         Category.SPAM -> CHANNEL_SPAM
     }
@@ -225,6 +234,7 @@ class SmsNotifier(private val context: Context) {
         const val CHANNEL_PERSONAL = "channel_personal"
         const val CHANNEL_TRANSACTIONS = "channel_transactions"
         const val CHANNEL_OTP = "channel_otp"
+        const val CHANNEL_OTHERS = "channel_others"
         const val CHANNEL_PROMOTIONS = "channel_promotions"
         const val CHANNEL_SPAM = "channel_spam"
 

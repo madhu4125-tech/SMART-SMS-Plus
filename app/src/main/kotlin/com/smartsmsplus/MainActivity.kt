@@ -111,10 +111,12 @@ class MainActivity : ComponentActivity() {
                     Manifest.permission.READ_SMS
                 ) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 if (canReadSms && currentPrefs.categorizerVersion < com.smartsmsplus.data.prefs.PrefsRepository.CURRENT_CATEGORIZER_VERSION) {
-                    inboxViewModel.refreshSimsAndSync(forceFull = true)
-                    container.prefsRepository.setCategorizerVersion(
-                        com.smartsmsplus.data.prefs.PrefsRepository.CURRENT_CATEGORIZER_VERSION
-                    )
+                    val completed = container.smsRepository.syncInbox(forceFull = true)
+                    if (completed) {
+                        container.prefsRepository.setCategorizerVersion(
+                            com.smartsmsplus.data.prefs.PrefsRepository.CURRENT_CATEGORIZER_VERSION
+                        )
+                    }
                 } else {
                     inboxViewModel.refreshSimsAndSync()
                 }
