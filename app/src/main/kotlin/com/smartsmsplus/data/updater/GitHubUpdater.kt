@@ -93,6 +93,9 @@ class GitHubUpdater(private val context: Context) {
             if (apkName == null || apkUrl == null) {
                 return@withContext UpdateCheckResult.Error("Release $tagName has no signed APK yet.")
             }
+            if (shaUrl.isNullOrBlank()) {
+                return@withContext UpdateCheckResult.Error("Release $tagName is missing its SHA-256 checksum.")
+            }
 
             UpdateCheckResult.UpdateAvailable(
                 ReleaseInfo(
@@ -116,6 +119,9 @@ class GitHubUpdater(private val context: Context) {
         onProgress: (Float) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            val shaUrl = release.sha256DownloadUrl?.takeIf { it.isNotBlank() }
+                ?: error("Missing SHA-256 checksum URL — update aborted.")
+
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             // Keep only the latest downloaded APK.
             updatesDir.listFiles()?.forEach { it.delete() }
@@ -151,17 +157,15 @@ class GitHubUpdater(private val context: Context) {
                     }
                 }
 
-                if (!release.sha256DownloadUrl.isNullOrBlank()) {
-                    val expectedHex = fetchExpectedSha256(release.sha256DownloadUrl)
-                    val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (expectedHex != null && !actualHex.equals(expectedHex, ignoreCase = true)) {
-                        targetFile.delete()
-                        error("SHA-256 checksum mismatch — download aborted.")
-                    }
-                }
+                val expectedHex = fetchExpectedSha256(shaUrl)
+                val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
+                verifySha256FailClosed(actualHex, expectedHex).getOrThrow()
 
                 onProgress(1f)
                 targetFile
+            } catch (e: Throwable) {
+                targetFile.delete()
+                throw e
             } finally {
                 conn.disconnect()
             }
@@ -178,11 +182,32 @@ class GitHubUpdater(private val context: Context) {
         try {
             if (conn.responseCode !in 200..299) return null
             val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            text.trim().split(Regex("\\s+")).firstOrNull()?.takeIf { it.length == 64 }
+            parseSha256Hex(text)
         } finally {
             conn.disconnect()
         }
     }.getOrNull()
+
+    companion object {
+        private val sha256HexRegex = Regex("^[0-9a-fA-F]{64}$")
+
+        fun parseSha256Hex(raw: String?): String? {
+            val token = raw?.trim()?.split(Regex("\\s+"))?.firstOrNull() ?: return null
+            return token.takeIf { sha256HexRegex.matches(it) }?.lowercase()
+        }
+
+        fun verifySha256FailClosed(actualHex: String, expectedHex: String?): Result<Unit> {
+            val normalizedExpected = parseSha256Hex(expectedHex)
+                ?: return Result.failure(IllegalStateException("Could not verify SHA-256 checksum — download aborted."))
+            val normalizedActual = parseSha256Hex(actualHex)
+                ?: return Result.failure(IllegalStateException("Computed SHA-256 checksum is invalid — download aborted."))
+            return if (normalizedActual == normalizedExpected) {
+                Result.success(Unit)
+            } else {
+                Result.failure(IllegalStateException("SHA-256 checksum mismatch — download aborted."))
+            }
+        }
+    }
 
     fun canInstallPackages(): Boolean = context.packageManager.canRequestPackageInstalls()
 
