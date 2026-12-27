@@ -2,6 +2,10 @@ package com.smartsmsplus
 
 import android.app.Application
 import android.content.Context
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.Telephony
 import com.smartsmsplus.data.backup.BackupManager
 import com.smartsmsplus.data.db.SmartSmsDatabase
 import com.smartsmsplus.data.prefs.PrefsRepository
@@ -19,7 +23,10 @@ import com.smartsmsplus.sms.SmsSender
 import com.smartsmsplus.work.AutoCleanupWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -48,7 +55,7 @@ class AppContainer(context: Context) {
         scheduler = reminderScheduler
     )
 
-    private val smsSync: TelephonySmsSync = TelephonySmsSync(
+    val smsSync: TelephonySmsSync = TelephonySmsSync(
         context = appContext,
         threadDao = database.threadDao(),
         messageDao = database.messageDao(),
@@ -80,10 +87,32 @@ class SmartSmsApp : Application() {
     lateinit var container: AppContainer
         private set
 
+    private var reconcileJob: Job? = null
+    private var smsObserver: ContentObserver? = null
+
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
         container.notifier.ensureChannels()
         AutoCleanupWorker.schedule(this)
+        registerSmsObserver()
+    }
+
+    private fun registerSmsObserver() {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                reconcileJob?.cancel()
+                reconcileJob = container.applicationScope.launch {
+                    delay(1_500L)
+                    if (!container.smsSync.hasReadSmsPermission()) return@launch
+                    container.smsSync.syncInbox(forceFull = false)
+                    container.smsSync.reconcileWithProvider()
+                }
+            }
+        }
+        runCatching {
+            contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer)
+            smsObserver = observer
+        }
     }
 }

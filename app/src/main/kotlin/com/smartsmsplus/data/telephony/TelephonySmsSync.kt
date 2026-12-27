@@ -89,7 +89,10 @@ class TelephonySmsSync(
 
         cursor.use { c ->
             val total = c.count
-            if (total == 0) return@withContext true
+            if (total == 0) {
+                if (!forceFull) reconcileWithProvider()
+                return@withContext true
+            }
 
             _syncState.value = SyncState(isSyncing = true, importedCount = 0, totalCount = total)
 
@@ -228,8 +231,69 @@ class TelephonySmsSync(
                 importedCount = total,
                 totalCount = total
             )
+            if (!forceFull) {
+                reconcileWithProvider()
+            }
             true
         }
+    }
+
+    /**
+     * Detects deletions and read-state edits performed outside the app by comparing
+     * positive Telephony.Sms._ID rows against Room.
+     */
+    suspend fun reconcileWithProvider(): Boolean = withContext(Dispatchers.IO) {
+        if (!hasReadSmsPermission()) return@withContext false
+
+        val providerStates = HashMap<Long, Boolean>()
+        val cursor = runCatching {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                arrayOf(Telephony.Sms._ID, Telephony.Sms.READ),
+                null,
+                null,
+                null
+            )
+        }.getOrNull() ?: return@withContext false
+
+        cursor.use { c ->
+            val idIdx = c.getColumnIndexOrThrow(Telephony.Sms._ID)
+            val readIdx = c.getColumnIndexOrThrow(Telephony.Sms.READ)
+            while (c.moveToNext()) {
+                providerStates[c.getLong(idIdx)] = c.getInt(readIdx) == 1
+            }
+        }
+
+        val roomStates = messageDao.getAllPositiveIdStates()
+        val deletedIds = ArrayList<Long>()
+        val affectedThreads = HashSet<Long>()
+
+        for (row in roomStates) {
+            val providerRead = providerStates[row.smsId]
+            if (providerRead == null) {
+                deletedIds.add(row.smsId)
+                affectedThreads.add(row.threadId)
+            } else if (providerRead != row.isRead) {
+                messageDao.setReadById(row.smsId, providerRead)
+                affectedThreads.add(row.threadId)
+            }
+        }
+
+        if (deletedIds.isNotEmpty()) {
+            deletedIds.chunked(BATCH_SIZE).forEach { chunk ->
+                messageDao.deleteByIds(chunk)
+            }
+        }
+
+        for (threadId in affectedThreads) {
+            val remaining = messageDao.countInThread(threadId)
+            if (remaining == 0) {
+                threadDao.deleteById(threadId)
+            } else {
+                threadDao.setUnreadCount(threadId, messageDao.countUnreadInThread(threadId))
+            }
+        }
+        true
     }
 
     private suspend fun flushBatch(

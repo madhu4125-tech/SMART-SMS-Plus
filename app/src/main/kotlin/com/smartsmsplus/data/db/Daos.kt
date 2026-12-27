@@ -266,7 +266,25 @@ interface MessageDao {
         """
     )
     suspend fun getIncomingSince(sinceMillis: Long): List<MessageEntity>
+
+    @Query("SELECT smsId, threadId, isRead FROM messages WHERE smsId > 0")
+    suspend fun getAllPositiveIdStates(): List<MessageSyncState>
+
+    @Query("UPDATE messages SET isRead = :isRead WHERE smsId = :smsId")
+    suspend fun setReadById(smsId: Long, isRead: Boolean)
+
+    @Query("SELECT COUNT(*) FROM messages WHERE threadId = :threadId")
+    suspend fun countInThread(threadId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM messages WHERE threadId = :threadId AND isRead = 0 AND direction = 1")
+    suspend fun countUnreadInThread(threadId: Long): Int
 }
+
+data class MessageSyncState(
+    val smsId: Long,
+    val threadId: Long,
+    val isRead: Boolean
+)
 
 @Dao
 interface RuleDao {
