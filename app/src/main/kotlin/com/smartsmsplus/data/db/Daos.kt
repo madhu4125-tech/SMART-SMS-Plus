@@ -251,7 +251,7 @@ interface MessageDao {
         """
         SELECT m.* FROM messages m
         INNER JOIN threads t ON m.threadId = t.threadId
-        WHERE t.displayName LIKE :pattern
+        WHERE t.displayName LIKE :pattern ESCAPE '\'
         ORDER BY m.timestamp DESC
         LIMIT 100
         """

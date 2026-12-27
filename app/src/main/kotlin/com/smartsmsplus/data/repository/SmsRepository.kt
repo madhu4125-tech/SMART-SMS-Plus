@@ -344,20 +344,15 @@ class SmsRepository(
             val trimmed = rawQuery.trim()
             if (trimmed.isEmpty()) return@withContext emptyList()
 
-            val tokens = trimmed
-                .split(Regex("\\s+"))
-                .map { it.replace(Regex("[^\\p{L}\\p{N}]"), "") }
-                .filter { it.isNotEmpty() }
-
-            val ftsMatches = if (tokens.isNotEmpty()) {
-                val ftsQuery = tokens.joinToString(" ") { "$it*" }
+            val ftsQuery = buildFtsQuery(trimmed)
+            val ftsMatches = if (ftsQuery != null) {
                 runCatching { messageDao.search(ftsQuery) }.getOrDefault(emptyList())
             } else {
                 emptyList()
             }
 
             // Also match saved contact / cleaned sender display names without requiring a DB migration.
-            val escapedPattern = "%${trimmed.replace("%", "").replace("_", "")}%"
+            val escapedPattern = "%${escapeLikePattern(trimmed)}%"
             val nameMatches = runCatching {
                 messageDao.searchByDisplayName(escapedPattern)
             }.getOrDefault(emptyList())
@@ -441,4 +436,20 @@ class SmsRepository(
         otpCode = otpCode,
         matchReason = matchReason
     )
+
+    companion object {
+        fun escapeLikePattern(raw: String): String = raw
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+
+        fun buildFtsQuery(raw: String): String? {
+            val tokens = raw.trim()
+                .split(Regex("\\s+"))
+                .map { it.replace(Regex("[^\\p{L}\\p{N}]"), "").trim() }
+                .filter { it.isNotEmpty() }
+            if (tokens.isEmpty()) return null
+            return tokens.joinToString(" ") { "$it*" }
+        }
+    }
 }
