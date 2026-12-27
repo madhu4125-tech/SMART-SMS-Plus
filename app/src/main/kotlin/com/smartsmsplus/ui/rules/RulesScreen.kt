@@ -253,6 +253,7 @@ fun RulesScreen(
     if (showAddKeywordDialog) {
         var keywordInput by remember { mutableStateOf("") }
         var isRegex by remember { mutableStateOf(false) }
+        var errorText by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showAddKeywordDialog = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -261,8 +262,13 @@ fun RulesScreen(
                 Column {
                     OutlinedTextField(
                         value = keywordInput,
-                        onValueChange = { keywordInput = it },
+                        onValueChange = {
+                            keywordInput = it
+                            errorText = null
+                        },
                         label = { Text(if (isRegex) "Regex pattern" else "Word or phrase") },
+                        isError = errorText != null,
+                        supportingText = errorText?.let { msg -> { Text(msg) } },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -273,7 +279,13 @@ fun RulesScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Use regex", style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = isRegex, onCheckedChange = { isRegex = it })
+                        Switch(
+                            checked = isRegex,
+                            onCheckedChange = {
+                                isRegex = it
+                                errorText = null
+                            }
+                        )
                     }
                 }
             },
@@ -281,6 +293,16 @@ fun RulesScreen(
                 Button(
                     onClick = {
                         val cleaned = keywordInput.trim()
+                        if (isRegex) {
+                            val validation = com.smartsmsplus.domain.categorizer.RuleEngine.validateRegexPattern(cleaned)
+                            if (validation.isFailure) {
+                                errorText = validation.exceptionOrNull()?.message ?: "Invalid regex pattern"
+                                return@Button
+                            }
+                        } else if (cleaned.length > com.smartsmsplus.domain.categorizer.RuleEngine.MAX_REGEX_LENGTH) {
+                            errorText = "Keyword is too long"
+                            return@Button
+                        }
                         if (cleaned.isNotEmpty()) {
                             onAddBlockedKeyword(cleaned, isRegex)
                         }

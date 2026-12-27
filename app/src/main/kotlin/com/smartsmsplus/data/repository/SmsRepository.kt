@@ -389,10 +389,19 @@ class SmsRepository(
 
     fun observeBlockedKeywords(): Flow<List<BlockedKeywordEntity>> = ruleDao.observeBlockedKeywords()
 
-    suspend fun addBlockedKeyword(keyword: String, isRegex: Boolean) {
+    suspend fun addBlockedKeyword(keyword: String, isRegex: Boolean): Result<Unit> = runCatching {
+        val cleaned = keyword.trim()
+        require(cleaned.isNotEmpty()) { "Keyword cannot be empty" }
+        if (isRegex) {
+            com.smartsmsplus.domain.categorizer.RuleEngine.validateRegexPattern(cleaned).getOrThrow()
+        } else {
+            require(cleaned.length <= com.smartsmsplus.domain.categorizer.RuleEngine.MAX_REGEX_LENGTH) {
+                "Keyword is too long"
+            }
+        }
         ruleDao.insertBlockedKeyword(
             BlockedKeywordEntity(
-                keyword = keyword.trim(),
+                keyword = cleaned,
                 isRegex = isRegex,
                 createdAt = System.currentTimeMillis()
             )

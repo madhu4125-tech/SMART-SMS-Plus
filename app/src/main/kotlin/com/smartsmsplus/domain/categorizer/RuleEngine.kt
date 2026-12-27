@@ -218,10 +218,7 @@ class RuleEngine {
             val pattern = rule.keyword.trim()
             if (pattern.isEmpty()) continue
             val matched = if (rule.isRegex) {
-                runCatching {
-                    val regex = Regex(pattern, RegexOption.IGNORE_CASE)
-                    regex.containsMatchIn(body) || regex.containsMatchIn(rawAddress)
-                }.getOrDefault(false)
+                matchesRegexSafely(pattern, body, rawAddress)
             } else {
                 body.contains(pattern, ignoreCase = true) ||
                     rawAddress.contains(pattern, ignoreCase = true)
@@ -231,7 +228,84 @@ class RuleEngine {
         return null
     }
 
+    private fun matchesRegexSafely(pattern: String, body: String, rawAddress: String): Boolean {
+        val compiled = getOrCompilePattern(pattern) ?: return false
+        val deadline = System.nanoTime() + REGEX_TIMEOUT_NANOS
+        return try {
+            compiled.matcher(DeadlineCharSequence(body, deadline)).find() ||
+                compiled.matcher(DeadlineCharSequence(rawAddress, deadline)).find()
+        } catch (_: RegexTimeoutException) {
+            false
+        } catch (_: StackOverflowError) {
+            false
+        }
+    }
+
+    private fun getOrCompilePattern(pattern: String): java.util.regex.Pattern? {
+        synchronized(patternCache) {
+            patternCache[pattern]?.let { return it }
+        }
+        val compiled = validateRegexPattern(pattern).getOrNull() ?: return null
+        synchronized(patternCache) {
+            patternCache[pattern] = compiled
+        }
+        return compiled
+    }
+
+    private val patternCache = object : LinkedHashMap<String, java.util.regex.Pattern>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, java.util.regex.Pattern>?): Boolean =
+            size > MAX_CACHED_PATTERNS
+    }
+
+    private class RegexTimeoutException : RuntimeException()
+
+    private class DeadlineCharSequence(
+        private val delegate: CharSequence,
+        private val deadlineNanos: Long
+    ) : CharSequence {
+        private var checks = 0
+
+        override val length: Int get() = delegate.length
+
+        override fun get(index: Int): Char {
+            if ((checks++ and 0x3FF) == 0 && System.nanoTime() > deadlineNanos) {
+                throw RegexTimeoutException()
+            }
+            return delegate[index]
+        }
+
+        override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
+            DeadlineCharSequence(delegate.subSequence(startIndex, endIndex), deadlineNanos)
+    }
+
     companion object {
+        const val MAX_REGEX_LENGTH = 120
+        const val MAX_CACHED_PATTERNS = 128
+        private const val REGEX_TIMEOUT_NANOS = 50_000_000L // 50 ms per rule check
+
+        // Reject classic nested quantifier shapes that cause exponential backtracking (ReDoS).
+        private val nestedQuantifierRegex = Regex("""\([^)]*[+*][^)]*\)\s*[+*?]|\([^)]*\|[^)]*\)\s*[+*]""")
+
+        fun validateRegexPattern(rawPattern: String): Result<java.util.regex.Pattern> {
+            val pattern = rawPattern.trim()
+            if (pattern.isEmpty()) {
+                return Result.failure(IllegalArgumentException("Pattern cannot be empty"))
+            }
+            if (pattern.length > MAX_REGEX_LENGTH) {
+                return Result.failure(
+                    IllegalArgumentException("Regex pattern is too long (max $MAX_REGEX_LENGTH characters)")
+                )
+            }
+            if (nestedQuantifierRegex.containsMatchIn(pattern)) {
+                return Result.failure(
+                    IllegalArgumentException("Unsafe nested quantifier in regex pattern")
+                )
+            }
+            return runCatching {
+                java.util.regex.Pattern.compile(pattern, java.util.regex.Pattern.CASE_INSENSITIVE)
+            }
+        }
+
         fun looksNumericAddress(rawAddress: String): Boolean {
             val trimmed = rawAddress.trim()
             val digits = trimmed.count { it.isDigit() }
