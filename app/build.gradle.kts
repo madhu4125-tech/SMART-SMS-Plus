@@ -24,8 +24,8 @@ android {
         applicationId = "com.smartsmsplus"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.1.4"
+        versionCode = 6
+        versionName = "0.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GITHUB_REPO", "\"madhu4125-tech/SMART-SMS-Plus\"")

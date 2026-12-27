@@ -85,9 +85,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Event
 import com.smartsmsplus.R
 import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.InboxFilter
+import com.smartsmsplus.domain.model.ReminderItem
 import com.smartsmsplus.domain.model.SimInfo
 import com.smartsmsplus.domain.model.ThreadSummary
 import com.smartsmsplus.ui.components.MonogramAvatar
@@ -96,6 +99,9 @@ import com.smartsmsplus.ui.components.OnboardingChecklistCard
 import com.smartsmsplus.ui.components.OtpCopyChip
 import com.smartsmsplus.ui.components.SimBadge
 import com.smartsmsplus.ui.components.SyncProgressBanner
+import com.smartsmsplus.ui.reminders.ReminderDraftInput
+import com.smartsmsplus.ui.reminders.ReminderEditorDialog
+import com.smartsmsplus.ui.reminders.RemindersTabContent
 import com.smartsmsplus.ui.theme.LocalExtraColors
 import com.smartsmsplus.ui.theme.SmartSmsColors
 import kotlinx.coroutines.flow.SharedFlow
@@ -112,8 +118,10 @@ fun InboxScreen(
     onRequestNotifications: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onSelectFilter: (InboxFilter) -> Unit,
+    onOpenRemindersTab: () -> Unit,
     onToggleUnreadOnly: () -> Unit,
     onOpenThread: (Long) -> Unit,
+    onOpenMessage: (Long, Long) -> Unit,
     onToggleSelectThread: (Long) -> Unit,
     onClearSelection: () -> Unit,
     onToggleThreadRead: (ThreadSummary) -> Unit,
@@ -127,6 +135,10 @@ fun InboxScreen(
     onDeleteSelectedNow: () -> Unit,
     onCleanupCategoryNow: () -> Unit,
     onCleanupReadOtpsNow: () -> Unit,
+    onSaveReminder: (ReminderDraftInput) -> Unit,
+    onToggleReminderDone: (ReminderItem) -> Unit,
+    onDeleteReminder: (ReminderItem) -> Unit,
+    onRescanReminders: () -> Unit,
     onNewMessage: () -> Unit,
     onOpenStarred: () -> Unit,
     onOpenRules: () -> Unit,
@@ -143,11 +155,14 @@ fun InboxScreen(
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var showCleanupConfirm by remember { mutableStateOf(false) }
     var showDeleteReadOtpsConfirm by remember { mutableStateOf(false) }
+    var editingReminder by remember { mutableStateOf<ReminderDraftInput?>(null) }
 
     val inSelectionMode = state.selectedThreadIds.isNotEmpty()
-    val canCleanupTab = state.selectedFilter == InboxFilter.PROMOTIONS ||
-        state.selectedFilter == InboxFilter.SPAM
-    val isOtpTab = state.selectedFilter == InboxFilter.OTP
+    val canCleanupTab = !state.showReminders && (
+        state.selectedFilter == InboxFilter.PROMOTIONS ||
+            state.selectedFilter == InboxFilter.SPAM
+        )
+    val isOtpTab = !state.showReminders && state.selectedFilter == InboxFilter.OTP
 
     LaunchedEffect(toastFlow) {
         toastFlow.collect { msg ->
@@ -172,6 +187,16 @@ fun InboxScreen(
                     text = stringResource(R.string.app_name),
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp)
+                )
+                NavigationDrawerItem(
+                    label = { Text("Reminders") },
+                    icon = { Icon(Icons.Outlined.Event, contentDescription = null) },
+                    selected = state.showReminders,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        onOpenRemindersTab()
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp)
                 )
                 NavigationDrawerItem(
                     label = { Text("Starred") },
@@ -222,14 +247,24 @@ fun InboxScreen(
             floatingActionButton = {
                 if (!inSelectionMode) {
                     FloatingActionButton(
-                        onClick = onNewMessage,
+                        onClick = {
+                            if (state.showReminders) {
+                                editingReminder = ReminderDraftInput()
+                            } else {
+                                onNewMessage()
+                            }
+                        },
                         shape = RoundedCornerShape(16.dp),
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Edit,
-                            contentDescription = stringResource(R.string.new_message)
+                            imageVector = if (state.showReminders) Icons.Outlined.Add else Icons.Outlined.Edit,
+                            contentDescription = if (state.showReminders) {
+                                "Add reminder"
+                            } else {
+                                stringResource(R.string.new_message)
+                            }
                         )
                     }
                 }
@@ -280,7 +315,7 @@ fun InboxScreen(
                                 Icon(
                                     imageVector = Icons.Outlined.MoreVert,
                                     contentDescription = "Tab actions",
-                                    tint = if (state.unreadOnly) {
+                                    tint = if (!state.showReminders && state.unreadOnly) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -291,61 +326,94 @@ fun InboxScreen(
                                 expanded = showTabMenu,
                                 onDismissRequest = { showTabMenu = false }
                             ) {
-                                DropdownMenuItem(
-                                    text = { Text("Mark all read") },
-                                    onClick = {
-                                        showTabMenu = false
-                                        onMarkCurrentTabRead()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Unread only") },
-                                    trailingIcon = if (state.unreadOnly) {
-                                        {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Check,
-                                                contentDescription = "Active",
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    onClick = {
-                                        showTabMenu = false
-                                        onToggleUnreadOnly()
-                                    }
-                                )
-                                if (isOtpTab) {
+                                if (state.showReminders) {
                                     DropdownMenuItem(
-                                        text = { Text("Delete read OTPs") },
+                                        text = { Text("Add reminder") },
                                         onClick = {
                                             showTabMenu = false
-                                            showDeleteReadOtpsConfirm = true
+                                            editingReminder = ReminderDraftInput()
                                         }
                                     )
-                                }
-                                if (canCleanupTab) {
                                     DropdownMenuItem(
-                                        text = { Text("Clean up ${state.selectedFilter.label} now") },
+                                        text = { Text("Rescan SMS for reminders") },
                                         onClick = {
                                             showTabMenu = false
-                                            showCleanupConfirm = true
+                                            onRescanReminders()
                                         }
                                     )
+                                } else {
+                                    DropdownMenuItem(
+                                        text = { Text("Mark all read") },
+                                        onClick = {
+                                            showTabMenu = false
+                                            onMarkCurrentTabRead()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Unread only") },
+                                        trailingIcon = if (state.unreadOnly) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Check,
+                                                    contentDescription = "Active",
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onClick = {
+                                            showTabMenu = false
+                                            onToggleUnreadOnly()
+                                        }
+                                    )
+                                    if (isOtpTab) {
+                                        DropdownMenuItem(
+                                            text = { Text("Delete read OTPs") },
+                                            onClick = {
+                                                showTabMenu = false
+                                                showDeleteReadOtpsConfirm = true
+                                            }
+                                        )
+                                    }
+                                    if (canCleanupTab) {
+                                        DropdownMenuItem(
+                                            text = { Text("Clean up ${state.selectedFilter.label} now") },
+                                            onClick = {
+                                                showTabMenu = false
+                                                showCleanupConfirm = true
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                // Leading All pill + 6 category pills
+                // All pill, Reminders pill, and 6 category pills
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(InboxFilter.entries) { filter ->
-                        val selected = filter == state.selectedFilter
+                    item {
+                        CategoryPill(
+                            label = InboxFilter.ALL.label,
+                            selected = !state.showReminders && state.selectedFilter == InboxFilter.ALL,
+                            unreadCount = state.unreadCounts[InboxFilter.ALL] ?: 0,
+                            onClick = { onSelectFilter(InboxFilter.ALL) }
+                        )
+                    }
+                    item {
+                        CategoryPill(
+                            label = "Reminders",
+                            selected = state.showReminders,
+                            unreadCount = state.upcomingRemindersCount,
+                            onClick = onOpenRemindersTab
+                        )
+                    }
+                    items(InboxFilter.entries.filter { it != InboxFilter.ALL }) { filter ->
+                        val selected = !state.showReminders && filter == state.selectedFilter
                         val unreadCount = state.unreadCounts[filter] ?: 0
                         CategoryPill(
                             label = filter.label,
@@ -356,7 +424,7 @@ fun InboxScreen(
                     }
                 }
 
-                if (state.unreadOnly) {
+                if (!state.showReminders && state.unreadOnly) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -383,35 +451,60 @@ fun InboxScreen(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                OnboardingChecklistCard(
-                    isDefaultSms = isDefaultSms,
-                    hasNotifications = hasNotifications,
-                    onRequestDefaultSms = onRequestDefaultSms,
-                    onRequestNotifications = onRequestNotifications,
-                    onOpenBatterySettings = onOpenBatterySettings,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-
-                SyncProgressBanner(syncState = state.syncState)
-
-                if (state.threads.isEmpty() && !state.syncState.isSyncing) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (state.unreadOnly) {
-                                "No unread messages here."
-                            } else {
-                                "No messages yet in ${state.selectedFilter.label}."
-                            },
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                if (state.showReminders) {
+                    RemindersTabContent(
+                        reminders = state.reminders,
+                        onOpenSms = { tid, sid ->
+                            if (sid != null && sid > 0L) onOpenMessage(tid, sid)
+                            else onOpenThread(tid)
+                        },
+                        onEdit = { item ->
+                            editingReminder = ReminderDraftInput(
+                                existingId = item.id,
+                                smsId = item.smsId,
+                                threadId = item.threadId,
+                                type = item.type,
+                                title = item.title,
+                                details = item.details,
+                                referenceId = item.referenceId,
+                                location = item.location,
+                                eventTimeMillis = item.eventTimeMillis,
+                                leadMinutes = item.leadMinutes
+                            )
+                        },
+                        onToggleDone = onToggleReminderDone,
+                        onDelete = onDeleteReminder
+                    )
                 } else {
+                    OnboardingChecklistCard(
+                        isDefaultSms = isDefaultSms,
+                        hasNotifications = hasNotifications,
+                        onRequestDefaultSms = onRequestDefaultSms,
+                        onRequestNotifications = onRequestNotifications,
+                        onOpenBatterySettings = onOpenBatterySettings,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+
+                    SyncProgressBanner(syncState = state.syncState)
+
+                    if (state.threads.isEmpty() && !state.syncState.isSyncing) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (state.unreadOnly) {
+                                    "No unread messages here."
+                                } else {
+                                    "No messages yet in ${state.selectedFilter.label}."
+                                },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
                     val topThreadId = state.threads.firstOrNull()?.threadId
                     key(state.selectedFilter, state.unreadOnly) {
                         val listState = rememberLazyListState()
@@ -490,6 +583,7 @@ fun InboxScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -584,6 +678,18 @@ fun InboxScreen(
                 TextButton(onClick = { showDeleteReadOtpsConfirm = false }) {
                     Text("Cancel")
                 }
+            }
+        )
+    }
+
+    editingReminder?.let { draft ->
+        ReminderEditorDialog(
+            initial = draft,
+            dialogTitle = if (draft.existingId == null) "Add reminder" else "Edit reminder",
+            onDismiss = { editingReminder = null },
+            onSave = { updated ->
+                editingReminder = null
+                onSaveReminder(updated)
             }
         )
     }

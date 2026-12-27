@@ -25,6 +25,7 @@ data class UserPrefs(
     val spamRetentionDays: Int = 0,
     val lastSyncTimestamp: Long = 0L,
     val categorizerVersion: Int = 0,
+    val remindersScanVersion: Int = 0,
     val mutedSenders: Set<String> = emptySet()
 )
 
@@ -38,6 +39,7 @@ class PrefsRepository(private val context: Context) {
         val SPAM_RETENTION_DAYS = intPreferencesKey("spam_retention_days")
         val LAST_SYNC_TIMESTAMP = longPreferencesKey("last_sync_timestamp")
         val CATEGORIZER_VERSION = intPreferencesKey("categorizer_version")
+        val REMINDERS_SCAN_VERSION = intPreferencesKey("reminders_scan_version")
         val MUTED_SENDERS = stringSetPreferencesKey("muted_senders")
     }
 
@@ -55,6 +57,7 @@ class PrefsRepository(private val context: Context) {
             spamRetentionDays = prefs[Keys.SPAM_RETENTION_DAYS] ?: 0,
             lastSyncTimestamp = prefs[Keys.LAST_SYNC_TIMESTAMP] ?: 0L,
             categorizerVersion = prefs[Keys.CATEGORIZER_VERSION] ?: 0,
+            remindersScanVersion = prefs[Keys.REMINDERS_SCAN_VERSION] ?: 0,
             mutedSenders = prefs[Keys.MUTED_SENDERS] ?: emptySet()
         )
     }
@@ -91,6 +94,10 @@ class PrefsRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.CATEGORIZER_VERSION] = version }
     }
 
+    suspend fun setRemindersScanVersion(version: Int) {
+        context.dataStore.edit { it[Keys.REMINDERS_SCAN_VERSION] = version }
+    }
+
     suspend fun toggleMutedSender(normalizedSender: String) {
         context.dataStore.edit { prefs ->
             val current = prefs[Keys.MUTED_SENDERS].orEmpty().toMutableSet()
@@ -107,5 +114,6 @@ class PrefsRepository(private val context: Context) {
 
     companion object {
         const val CURRENT_CATEGORIZER_VERSION = 3
+        const val CURRENT_REMINDERS_SCAN_VERSION = 1
     }
 }

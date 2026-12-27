@@ -44,6 +44,8 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val pendingNotificationThreadId = mutableLongStateOf(-1L)
+    private val pendingNotificationFocusSmsId = mutableLongStateOf(-1L)
+    private val pendingOpenReminders = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,7 +69,13 @@ class MainActivity : ComponentActivity() {
 
             val inboxViewModel: InboxViewModel = viewModel(
                 factory = viewModelFactory {
-                    initializer { InboxViewModel(container.smsRepository, container.prefsRepository) }
+                    initializer {
+                        InboxViewModel(
+                            container.smsRepository,
+                            container.reminderRepository,
+                            container.prefsRepository
+                        )
+                    }
                 }
             )
             val inboxState by inboxViewModel.uiState.collectAsStateWithLifecycle()
@@ -94,13 +102,24 @@ class MainActivity : ComponentActivity() {
             }
 
             val notificationThreadId by pendingNotificationThreadId
-            LaunchedEffect(notificationThreadId) {
+            val notificationFocusSmsId by pendingNotificationFocusSmsId
+            val openRemindersFromNotification by pendingOpenReminders
+            LaunchedEffect(notificationThreadId, notificationFocusSmsId) {
                 if (notificationThreadId > 0L) {
                     val target = notificationThreadId
+                    val focus = notificationFocusSmsId
                     pendingNotificationThreadId.longValue = -1L
-                    navController.navigate("conversation/$target?focusSmsId=-1") {
+                    pendingNotificationFocusSmsId.longValue = -1L
+                    navController.navigate("conversation/$target?focusSmsId=$focus") {
                         launchSingleTop = true
                     }
+                }
+            }
+            LaunchedEffect(openRemindersFromNotification) {
+                if (openRemindersFromNotification) {
+                    pendingOpenReminders.value = false
+                    inboxViewModel.openRemindersTab()
+                    navController.popBackStack("inbox", inclusive = false)
                 }
             }
 
@@ -119,6 +138,12 @@ class MainActivity : ComponentActivity() {
                     }
                 } else {
                     inboxViewModel.refreshSimsAndSync()
+                }
+                if (canReadSms && currentPrefs.remindersScanVersion < com.smartsmsplus.data.prefs.PrefsRepository.CURRENT_REMINDERS_SCAN_VERSION) {
+                    container.reminderRepository.scanExistingMessages()
+                    container.prefsRepository.setRemindersScanVersion(
+                        com.smartsmsplus.data.prefs.PrefsRepository.CURRENT_REMINDERS_SCAN_VERSION
+                    )
                 }
                 if (!smsLaunchRecipient.isNullOrBlank()) {
                     navController.navigate("new_message")
@@ -155,9 +180,13 @@ class MainActivity : ComponentActivity() {
                                 startActivity(DefaultSmsHelper.createAppDetailsSettingsIntent(this@MainActivity))
                             },
                             onSelectFilter = inboxViewModel::selectFilter,
+                            onOpenRemindersTab = inboxViewModel::openRemindersTab,
                             onToggleUnreadOnly = inboxViewModel::toggleUnreadOnly,
                             onOpenThread = { threadId ->
                                 navController.navigate("conversation/$threadId?focusSmsId=-1")
+                            },
+                            onOpenMessage = { threadId, smsId ->
+                                navController.navigate("conversation/$threadId?focusSmsId=$smsId")
                             },
                             onToggleSelectThread = inboxViewModel::toggleSelectThread,
                             onClearSelection = inboxViewModel::clearSelection,
@@ -172,6 +201,10 @@ class MainActivity : ComponentActivity() {
                             onDeleteSelectedNow = inboxViewModel::deleteSelectedNow,
                             onCleanupCategoryNow = inboxViewModel::cleanupCurrentCategoryNow,
                             onCleanupReadOtpsNow = inboxViewModel::cleanupReadOtpsNow,
+                            onSaveReminder = inboxViewModel::saveReminder,
+                            onToggleReminderDone = inboxViewModel::toggleReminderDone,
+                            onDeleteReminder = inboxViewModel::deleteReminder,
+                            onRescanReminders = inboxViewModel::rescanReminders,
                             onNewMessage = {
                                 navController.navigate("new_message")
                             },
@@ -264,6 +297,7 @@ class MainActivity : ComponentActivity() {
                                     ConversationViewModel(
                                         threadId = threadId,
                                         repository = container.smsRepository,
+                                        reminderRepository = container.reminderRepository,
                                         prefsRepository = container.prefsRepository
                                     )
                                 }
@@ -281,6 +315,8 @@ class MainActivity : ComponentActivity() {
                             onDeleteMessage = vm::deleteMessage,
                             onRetryMessage = vm::retryMessage,
                             onMoveSenderTo = vm::moveSenderTo,
+                            onBuildReminderDraft = vm::buildReminderDraft,
+                            onSaveReminder = vm::saveReminder,
                             onCycleSim = vm::cycleSim,
                             onSend = vm::sendMessage
                         )
@@ -366,8 +402,14 @@ class MainActivity : ComponentActivity() {
 
     private fun captureNotificationThreadId(intent: Intent?) {
         if (intent?.action == SmsNotifier.ACTION_OPEN_CONVERSATION) {
+            if (intent.getBooleanExtra(SmsNotifier.EXTRA_OPEN_REMINDERS, false)) {
+                pendingOpenReminders.value = true
+                return
+            }
             val id = intent.getLongExtra(SmsNotifier.EXTRA_THREAD_ID, -1L)
+            val focusSmsId = intent.getLongExtra(SmsNotifier.EXTRA_FOCUS_SMS_ID, -1L)
             if (id > 0L) {
+                pendingNotificationFocusSmsId.longValue = focusSmsId
                 pendingNotificationThreadId.longValue = id
             }
         }

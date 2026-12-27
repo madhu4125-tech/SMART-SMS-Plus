@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -11,24 +13,63 @@ import androidx.room.RoomDatabase
         MessageEntity::class,
         MessageFtsEntity::class,
         SenderRuleEntity::class,
-        BlockedKeywordEntity::class
+        BlockedKeywordEntity::class,
+        ReminderEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class SmartSmsDatabase : RoomDatabase() {
     abstract fun threadDao(): ThreadDao
     abstract fun messageDao(): MessageDao
     abstract fun ruleDao(): RuleDao
+    abstract fun reminderDao(): ReminderDao
 
     companion object {
         const val DB_NAME = "smart_sms.db"
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `reminders` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `smsId` INTEGER,
+                        `threadId` INTEGER,
+                        `type` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `details` TEXT NOT NULL,
+                        `referenceId` TEXT,
+                        `location` TEXT,
+                        `eventTimeMillis` INTEGER NOT NULL,
+                        `remindAtMillis` INTEGER NOT NULL,
+                        `leadMinutes` INTEGER NOT NULL,
+                        `isManual` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `notifiedAt` INTEGER
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_reminders_eventTimeMillis` ON `reminders` (`eventTimeMillis`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_reminders_smsId` ON `reminders` (`smsId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_reminders_referenceId` ON `reminders` (`referenceId`)"
+                )
+            }
+        }
 
         fun create(context: Context): SmartSmsDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 SmartSmsDatabase::class.java,
                 DB_NAME
-            ).build()
+            )
+                .addMigrations(MIGRATION_1_2)
+                .build()
     }
 }

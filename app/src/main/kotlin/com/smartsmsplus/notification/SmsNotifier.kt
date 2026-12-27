@@ -11,7 +11,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.smartsmsplus.MainActivity
 import com.smartsmsplus.domain.model.Category
+import com.smartsmsplus.domain.model.ReminderItem
 import com.smartsmsplus.sms.DefaultSmsHelper
+import java.text.DateFormat
+import java.util.Date
 
 class SmsNotifier(private val context: Context) {
 
@@ -45,6 +48,13 @@ class SmsNotifier(private val context: Context) {
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = "Utility, gas, rail/IRCTC, delivery, and government alerts"
+            },
+            NotificationChannel(
+                CHANNEL_REMINDERS,
+                "Reminders",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Upcoming movies, trains, buses, flights, and bill due dates"
             },
             NotificationChannel(
                 CHANNEL_PROMOTIONS,
@@ -185,6 +195,79 @@ class SmsNotifier(private val context: Context) {
         }
     }
 
+    fun showReminderNotification(reminder: ReminderItem) {
+        ensureChannels()
+        if (!DefaultSmsHelper.hasNotificationPermission(context)) return
+
+        val notificationId = ((reminder.id xor (reminder.id ushr 32)).toInt() and 0x0FFFFFFF) * 4 + 90_000
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_OPEN_CONVERSATION
+            this.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (reminder.threadId != null && reminder.threadId > 0L) {
+                putExtra(EXTRA_THREAD_ID, reminder.threadId)
+                if (reminder.smsId != null && reminder.smsId > 0L) {
+                    putExtra(EXTRA_FOCUS_SMS_ID, reminder.smsId)
+                }
+            } else {
+                putExtra(EXTRA_OPEN_REMINDERS, true)
+            }
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            notificationId,
+            openIntent,
+            flags
+        )
+
+        val timeText = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+            .format(Date(reminder.eventTimeMillis))
+        val contentLine = buildString {
+            append(timeText)
+            if (reminder.details.isNotBlank()) {
+                append(" · ")
+                append(reminder.details)
+            }
+        }
+
+        val doneIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = NotificationActionReceiver.ACTION_REMINDER_DONE
+            putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(NotificationActionReceiver.EXTRA_REMINDER_ID, reminder.id)
+        }
+        val snoozeIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = NotificationActionReceiver.ACTION_REMINDER_SNOOZE
+            putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(NotificationActionReceiver.EXTRA_REMINDER_ID, reminder.id)
+        }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("${reminder.type.displayName}: ${reminder.title}")
+            .setContentText(contentLine)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(contentLine))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+            .setContentIntent(contentPendingIntent)
+            .addAction(
+                0,
+                "Mark done",
+                PendingIntent.getBroadcast(context, notificationId + 1, doneIntent, flags)
+            )
+            .addAction(
+                0,
+                "Snooze 30m",
+                PendingIntent.getBroadcast(context, notificationId + 2, snoozeIntent, flags)
+            )
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
+        }
+    }
+
     private fun actionPendingIntent(
         requestCode: Int,
         action: String,
@@ -235,10 +318,13 @@ class SmsNotifier(private val context: Context) {
         const val CHANNEL_TRANSACTIONS = "channel_transactions"
         const val CHANNEL_OTP = "channel_otp"
         const val CHANNEL_OTHERS = "channel_others"
+        const val CHANNEL_REMINDERS = "channel_reminders"
         const val CHANNEL_PROMOTIONS = "channel_promotions"
         const val CHANNEL_SPAM = "channel_spam"
 
         const val ACTION_OPEN_CONVERSATION = "com.smartsmsplus.ACTION_OPEN_CONVERSATION"
         const val EXTRA_THREAD_ID = "extra_thread_id"
+        const val EXTRA_FOCUS_SMS_ID = "extra_focus_sms_id"
+        const val EXTRA_OPEN_REMINDERS = "extra_open_reminders"
     }
 }

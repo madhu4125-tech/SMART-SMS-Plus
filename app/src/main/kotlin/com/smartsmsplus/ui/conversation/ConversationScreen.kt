@@ -82,6 +82,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.outlined.Event
 import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.DeliveryStatus
 import com.smartsmsplus.domain.model.SimInfo
@@ -91,6 +92,8 @@ import com.smartsmsplus.ui.components.MonogramAvatar
 import com.smartsmsplus.ui.components.MoveToCategoryDialog
 import com.smartsmsplus.ui.components.OtpCopyChip
 import com.smartsmsplus.ui.components.SimBadge
+import com.smartsmsplus.ui.reminders.ReminderDraftInput
+import com.smartsmsplus.ui.reminders.ReminderEditorDialog
 import com.smartsmsplus.ui.theme.LocalExtraColors
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
@@ -109,6 +112,8 @@ fun ConversationScreen(
     onDeleteMessage: (SmsMessage) -> Unit,
     onRetryMessage: (SmsMessage) -> Unit,
     onMoveSenderTo: (Category, Boolean) -> Unit,
+    onBuildReminderDraft: (SmsMessage) -> ReminderDraftInput,
+    onSaveReminder: (ReminderDraftInput) -> Unit,
     onCycleSim: () -> Unit,
     onSend: (String) -> Unit
 ) {
@@ -119,6 +124,7 @@ fun ConversationScreen(
     var activeMessageActions by remember { mutableStateOf<SmsMessage?>(null) }
     var partialCopyMessage by remember { mutableStateOf<SmsMessage?>(null) }
     var deleteConfirmMessage by remember { mutableStateOf<SmsMessage?>(null) }
+    var reminderDraft by remember { mutableStateOf<ReminderDraftInput?>(null) }
     var didHandleFocus by remember(focusSmsId) { mutableStateOf(false) }
     var highlightedSmsId by remember(focusSmsId) { mutableStateOf(-1L) }
 
@@ -340,6 +346,10 @@ fun ConversationScreen(
                         onToggleStar(msg)
                         activeMessageActions = null
                     }
+                    ActionRow(Icons.Outlined.Event, "Add reminder") {
+                        activeMessageActions = null
+                        reminderDraft = onBuildReminderDraft(msg)
+                    }
                     ActionRow(Icons.Outlined.DeleteOutline, "Delete permanently") {
                         activeMessageActions = null
                         deleteConfirmMessage = msg
@@ -453,6 +463,18 @@ fun ConversationScreen(
                 TextButton(onClick = { showWhyDialog = false }) {
                     Text("Got it")
                 }
+            }
+        )
+    }
+
+    reminderDraft?.let { draft ->
+        ReminderEditorDialog(
+            initial = draft,
+            dialogTitle = "Add reminder",
+            onDismiss = { reminderDraft = null },
+            onSave = { updated ->
+                reminderDraft = null
+                onSaveReminder(updated)
             }
         )
     }

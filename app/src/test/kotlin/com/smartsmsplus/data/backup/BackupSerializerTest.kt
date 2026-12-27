@@ -1,6 +1,7 @@
 package com.smartsmsplus.data.backup
 
 import com.smartsmsplus.data.db.BlockedKeywordEntity
+import com.smartsmsplus.data.db.ReminderEntity
 import com.smartsmsplus.data.db.SenderRuleEntity
 import com.smartsmsplus.data.prefs.UserPrefs
 import com.smartsmsplus.domain.model.ThemeMode
@@ -30,6 +31,22 @@ class BackupSerializerTest {
                 promoRetentionDays = 30,
                 spamRetentionDays = 7,
                 mutedSenders = setOf("HDFCBK", "9876543210")
+            ),
+            reminders = listOf(
+                ReminderEntity(
+                    id = 7,
+                    type = "TRAIN",
+                    status = "ACTIVE",
+                    title = "Train 12727",
+                    details = "PNR: 4521893041",
+                    referenceId = "4521893041",
+                    location = "Secunderabad",
+                    eventTimeMillis = 1_798_545_300_000L,
+                    remindAtMillis = 1_798_534_500_000L,
+                    leadMinutes = 180,
+                    isManual = false,
+                    createdAt = 500L
+                )
             )
         )
 
@@ -48,6 +65,9 @@ class BackupSerializerTest {
         assertEquals(30, decoded.prefs.promoRetentionDays)
         assertEquals(7, decoded.prefs.spamRetentionDays)
         assertEquals(setOf("HDFCBK", "9876543210"), decoded.prefs.mutedSenders)
+        assertEquals(1, decoded.reminders.size)
+        assertEquals("Train 12727", decoded.reminders[0].title)
+        assertEquals("4521893041", decoded.reminders[0].referenceId)
     }
 
     @Test

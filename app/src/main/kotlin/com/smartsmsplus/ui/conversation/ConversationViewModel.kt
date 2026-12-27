@@ -3,11 +3,15 @@ package com.smartsmsplus.ui.conversation
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.smartsmsplus.data.prefs.PrefsRepository
+import com.smartsmsplus.data.repository.ReminderRepository
 import com.smartsmsplus.data.repository.SmsRepository
 import com.smartsmsplus.domain.model.Category
+import com.smartsmsplus.domain.model.ReminderParseResult
 import com.smartsmsplus.domain.model.SimInfo
 import com.smartsmsplus.domain.model.SmsMessage
 import com.smartsmsplus.domain.model.ThreadSummary
+import com.smartsmsplus.ui.reminders.ReminderDraftInput
+import com.smartsmsplus.ui.reminders.defaultTomorrowMillis
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -31,6 +35,7 @@ data class ConversationUiState(
 class ConversationViewModel(
     private val threadId: Long,
     private val repository: SmsRepository,
+    private val reminderRepository: ReminderRepository,
     private val prefsRepository: PrefsRepository
 ) : ViewModel() {
     private val activeSims = repository.getActiveSims()
@@ -134,6 +139,57 @@ class ConversationViewModel(
                 fallbackThreadIds = listOf(thread.threadId)
             )
             _toastMessage.tryEmit("Moved to ${category.displayName}")
+        }
+    }
+
+    fun buildReminderDraft(message: SmsMessage): ReminderDraftInput {
+        val parsed = reminderRepository.parseForPrefill(message.address, message.body, message.timestamp)
+        return when (parsed) {
+            is ReminderParseResult.Booking -> ReminderDraftInput(
+                smsId = message.smsId,
+                threadId = message.threadId,
+                type = parsed.draft.type,
+                title = parsed.draft.title,
+                details = parsed.draft.details,
+                referenceId = parsed.draft.referenceId,
+                location = parsed.draft.location,
+                eventTimeMillis = parsed.draft.eventTimeMillis.takeIf { it > System.currentTimeMillis() - 60 * 60_000L }
+                    ?: defaultTomorrowMillis(),
+                leadMinutes = parsed.draft.type.defaultLeadMinutes
+            )
+            else -> {
+                val suggestedType = reminderRepository.suggestType(message.address, message.body)
+                val preview = message.body.replace(Regex("\\s+"), " ").trim().take(80)
+                ReminderDraftInput(
+                    smsId = message.smsId,
+                    threadId = message.threadId,
+                    type = suggestedType,
+                    title = uiState.value.thread?.displayName?.takeIf { it.isNotBlank() }
+                        ?: "${suggestedType.displayName} reminder",
+                    details = preview,
+                    eventTimeMillis = defaultTomorrowMillis(),
+                    leadMinutes = suggestedType.defaultLeadMinutes
+                )
+            }
+        }
+    }
+
+    fun saveReminder(draft: ReminderDraftInput) {
+        viewModelScope.launch {
+            reminderRepository.saveReminder(
+                existingId = draft.existingId,
+                smsId = draft.smsId,
+                threadId = draft.threadId,
+                type = draft.type,
+                title = draft.title,
+                details = draft.details,
+                referenceId = draft.referenceId,
+                location = draft.location,
+                eventTimeMillis = draft.eventTimeMillis,
+                leadMinutes = draft.leadMinutes,
+                isManual = true
+            )
+            _toastMessage.tryEmit("Reminder saved")
         }
     }
 

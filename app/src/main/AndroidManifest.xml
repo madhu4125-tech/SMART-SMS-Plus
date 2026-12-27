@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <!-- Notifications (Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Reschedule local reminders after device restart -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Strictly scoped to the user-initiated "Check for Updates" action via GitHub Releases -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -91,10 +93,25 @@
             android:name=".sms.SmsStatusReceiver"
             android:exported="false" />
 
-        <!-- Notification actions: Copy OTP, Mark Read, Delete -->
+        <!-- Notification actions: Copy OTP, Mark Read, Delete, Reminder Done/Snooze -->
         <receiver
             android:name=".notification.NotificationActionReceiver"
             android:exported="false" />
+
+        <!-- Local reminder alarm trigger & reboot/update rescheduler -->
+        <receiver
+            android:name=".reminder.ReminderAlarmReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".reminder.ReminderBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
 
         <!-- FileProvider for in-place APK updates downloaded into cache/updates -->
         <provider

@@ -257,6 +257,15 @@ interface MessageDao {
         """
     )
     suspend fun searchByDisplayName(pattern: String): List<MessageEntity>
+
+    @Query(
+        """
+        SELECT * FROM messages
+        WHERE direction = 1 AND timestamp >= :sinceMillis
+        ORDER BY timestamp ASC
+        """
+    )
+    suspend fun getIncomingSince(sinceMillis: Long): List<MessageEntity>
 }
 
 @Dao
@@ -288,3 +297,81 @@ interface RuleDao {
     @Query("DELETE FROM blocked_keywords WHERE id = :id")
     suspend fun deleteBlockedKeyword(id: Long)
 }
+
+@Dao
+interface ReminderDao {
+    @Query("SELECT * FROM reminders ORDER BY eventTimeMillis ASC")
+    fun observeAll(): Flow<List<ReminderEntity>>
+
+    @Query("SELECT * FROM reminders ORDER BY eventTimeMillis ASC")
+    suspend fun getAll(): List<ReminderEntity>
+
+    @Query(
+        """
+        SELECT * FROM reminders
+        WHERE status = 'ACTIVE' AND remindAtMillis > :nowMillis
+        ORDER BY remindAtMillis ASC
+        """
+    )
+    suspend fun getActiveFuture(nowMillis: Long): List<ReminderEntity>
+
+    @Query("SELECT * FROM reminders WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): ReminderEntity?
+
+    @Query("SELECT * FROM reminders WHERE smsId = :smsId LIMIT 1")
+    suspend fun getBySmsId(smsId: Long): ReminderEntity?
+
+    @Query(
+        """
+        SELECT * FROM reminders
+        WHERE status = 'ACTIVE' AND UPPER(referenceId) = UPPER(:referenceId)
+        """
+    )
+    suspend fun findActiveByReferenceId(referenceId: String): List<ReminderEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(reminder: ReminderEntity): Long
+
+    @Query(
+        """
+        UPDATE reminders
+        SET type = :type,
+            status = :status,
+            title = :title,
+            details = :details,
+            referenceId = :referenceId,
+            location = :location,
+            eventTimeMillis = :eventTimeMillis,
+            remindAtMillis = :remindAtMillis,
+            leadMinutes = :leadMinutes,
+            notifiedAt = :notifiedAt
+        WHERE id = :id
+        """
+    )
+    suspend fun updateFields(
+        id: Long,
+        type: String,
+        status: String,
+        title: String,
+        details: String,
+        referenceId: String?,
+        location: String?,
+        eventTimeMillis: Long,
+        remindAtMillis: Long,
+        leadMinutes: Int,
+        notifiedAt: Long?
+    )
+
+    @Query("UPDATE reminders SET status = :status WHERE id = :id")
+    suspend fun updateStatus(id: Long, status: String)
+
+    @Query("UPDATE reminders SET remindAtMillis = :remindAtMillis, notifiedAt = NULL WHERE id = :id")
+    suspend fun snooze(id: Long, remindAtMillis: Long)
+
+    @Query("UPDATE reminders SET notifiedAt = :notifiedAt WHERE id = :id")
+    suspend fun markNotified(id: Long, notifiedAt: Long)
+
+    @Query("DELETE FROM reminders WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+

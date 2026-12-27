@@ -74,3 +74,30 @@ data class BlockedKeywordEntity(
     val isRegex: Boolean = false,
     val createdAt: Long
 )
+
+@Entity(
+    tableName = "reminders",
+    indices = [
+        Index(value = ["eventTimeMillis"]),
+        Index(value = ["smsId"]),
+        Index(value = ["referenceId"])
+    ]
+)
+data class ReminderEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val smsId: Long? = null,
+    val threadId: Long? = null,
+    val type: String,
+    val status: String,
+    val title: String,
+    val details: String = "",
+    val referenceId: String? = null,
+    val location: String? = null,
+    val eventTimeMillis: Long,
+    val remindAtMillis: Long,
+    val leadMinutes: Int,
+    val isManual: Boolean = false,
+    val createdAt: Long,
+    val notifiedAt: Long? = null
+)
+

@@ -62,6 +62,40 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     }
                 }
             }
+
+            ACTION_REMINDER_DONE -> {
+                val reminderId = intent.getLongExtra(EXTRA_REMINDER_ID, -1L)
+                if (reminderId <= 0L) return
+                val pendingResult = goAsync()
+                val app = context.applicationContext as SmartSmsApp
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        app.container.reminderRepository.markDone(reminderId)
+                        if (notificationId >= 0) {
+                            NotificationManagerCompat.from(context).cancel(notificationId)
+                        }
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+
+            ACTION_REMINDER_SNOOZE -> {
+                val reminderId = intent.getLongExtra(EXTRA_REMINDER_ID, -1L)
+                if (reminderId <= 0L) return
+                val pendingResult = goAsync()
+                val app = context.applicationContext as SmartSmsApp
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        app.container.reminderRepository.snooze(reminderId, minutes = 30)
+                        if (notificationId >= 0) {
+                            NotificationManagerCompat.from(context).cancel(notificationId)
+                        }
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
         }
     }
 
@@ -69,10 +103,13 @@ class NotificationActionReceiver : BroadcastReceiver() {
         const val ACTION_COPY_OTP = "com.smartsmsplus.ACTION_COPY_OTP"
         const val ACTION_MARK_READ = "com.smartsmsplus.ACTION_MARK_READ"
         const val ACTION_DELETE_MESSAGE = "com.smartsmsplus.ACTION_DELETE_MESSAGE"
+        const val ACTION_REMINDER_DONE = "com.smartsmsplus.ACTION_REMINDER_DONE"
+        const val ACTION_REMINDER_SNOOZE = "com.smartsmsplus.ACTION_REMINDER_SNOOZE"
 
         const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
         const val EXTRA_SMS_ID = "extra_sms_id"
         const val EXTRA_THREAD_ID = "extra_thread_id"
         const val EXTRA_OTP_CODE = "extra_otp_code"
+        const val EXTRA_REMINDER_ID = "extra_reminder_id"
     }
 }

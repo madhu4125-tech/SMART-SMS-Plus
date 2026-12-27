@@ -2,6 +2,7 @@ package com.smartsmsplus.data.backup
 
 import android.content.Context
 import android.net.Uri
+import com.smartsmsplus.data.db.ReminderDao
 import com.smartsmsplus.data.db.RuleDao
 import com.smartsmsplus.data.prefs.PrefsRepository
 import kotlinx.coroutines.Dispatchers
@@ -16,12 +17,14 @@ data class RestoreSummary(
 class BackupManager(
     private val context: Context,
     private val ruleDao: RuleDao,
+    private val reminderDao: ReminderDao,
     private val prefsRepository: PrefsRepository
 ) {
     suspend fun exportToUri(uri: Uri): Result<RestoreSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val rules = ruleDao.getAllSenderRules()
             val keywords = ruleDao.getAllBlockedKeywords()
+            val reminders = reminderDao.getAll()
             val prefs = prefsRepository.prefsFlow.first()
 
             val payload = BackupPayload(
@@ -29,7 +32,8 @@ class BackupManager(
                 exportedAt = System.currentTimeMillis(),
                 senderRules = rules,
                 blockedKeywords = keywords,
-                prefs = prefs
+                prefs = prefs,
+                reminders = reminders
             )
             val json = BackupSerializer.encode(payload)
             context.contentResolver.openOutputStream(uri)?.use { stream ->
@@ -61,6 +65,17 @@ class BackupManager(
                 if (key !in existingKeywords) {
                     ruleDao.insertBlockedKeyword(kw.copy(id = 0))
                     existingKeywords.add(key)
+                }
+            }
+
+            val existingReminders = reminderDao.getAll()
+                .map { Triple(it.type, it.title.lowercase(), it.eventTimeMillis) }
+                .toHashSet()
+            payload.reminders.forEach { reminder ->
+                val key = Triple(reminder.type, reminder.title.lowercase(), reminder.eventTimeMillis)
+                if (key !in existingReminders) {
+                    reminderDao.insert(reminder.copy(id = 0))
+                    existingReminders.add(key)
                 }
             }
 

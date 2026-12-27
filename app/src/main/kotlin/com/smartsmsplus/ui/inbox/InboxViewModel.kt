@@ -3,12 +3,17 @@ package com.smartsmsplus.ui.inbox
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.smartsmsplus.data.prefs.PrefsRepository
+import com.smartsmsplus.data.repository.ReminderRepository
 import com.smartsmsplus.data.repository.SmsRepository
 import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.InboxFilter
+import com.smartsmsplus.domain.model.ReminderItem
+import com.smartsmsplus.domain.model.ReminderStatus
 import com.smartsmsplus.domain.model.SimInfo
 import com.smartsmsplus.domain.model.SyncState
 import com.smartsmsplus.domain.model.ThreadSummary
+import com.smartsmsplus.ui.reminders.ReminderDraftInput
+import com.smartsmsplus.ui.reminders.isUpcomingReminder
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,9 +29,12 @@ import kotlinx.coroutines.launch
 
 data class InboxUiState(
     val selectedFilter: InboxFilter = InboxFilter.ALL,
+    val showReminders: Boolean = false,
     val unreadOnly: Boolean = false,
     val threads: List<ThreadSummary> = emptyList(),
     val unreadCounts: Map<InboxFilter, Int> = emptyMap(),
+    val reminders: List<ReminderItem> = emptyList(),
+    val upcomingRemindersCount: Int = 0,
     val selectedThreadIds: Set<Long> = emptySet(),
     val pendingDeleteIds: Set<Long> = emptySet(),
     val failedThreadIds: Set<Long> = emptySet(),
@@ -38,9 +46,11 @@ data class InboxUiState(
 @OptIn(ExperimentalCoroutinesApi::class)
 class InboxViewModel(
     private val repository: SmsRepository,
+    private val reminderRepository: ReminderRepository,
     private val prefsRepository: PrefsRepository
 ) : ViewModel() {
     private val selectedFilter = MutableStateFlow(InboxFilter.ALL)
+    private val showReminders = MutableStateFlow(false)
     private val unreadOnly = MutableStateFlow(false)
     private val selectedThreadIds = MutableStateFlow<Set<Long>>(emptySet())
     private val pendingDeleteIds = MutableStateFlow<Set<Long>>(emptySet())
@@ -55,9 +65,11 @@ class InboxViewModel(
     }
     private val failedThreadIdsFlow = repository.observeFailedThreadIds()
     private val mutedSendersFlow = prefsRepository.prefsFlow.map { it.mutedSenders }
+    private val remindersFlow = reminderRepository.observeAll()
 
     val uiState: StateFlow<InboxUiState> = combine(
         selectedFilter,
+        showReminders,
         unreadOnly,
         filteredThreadsFlow,
         allThreadsFlow,
@@ -66,26 +78,30 @@ class InboxViewModel(
         selectedThreadIds,
         pendingDeleteIds,
         failedThreadIdsFlow,
-        mutedSendersFlow
+        mutedSendersFlow,
+        remindersFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val filter = values[0] as InboxFilter
-        val onlyUnread = values[1] as Boolean
+        val remindersTab = values[1] as Boolean
+        val onlyUnread = values[2] as Boolean
         @Suppress("UNCHECKED_CAST")
-        val visible = values[2] as List<ThreadSummary>
+        val visible = values[3] as List<ThreadSummary>
         @Suppress("UNCHECKED_CAST")
-        val all = values[3] as List<ThreadSummary>
-        val sync = values[4] as SyncState
+        val all = values[4] as List<ThreadSummary>
+        val sync = values[5] as SyncState
         @Suppress("UNCHECKED_CAST")
-        val sims = values[5] as List<SimInfo>
+        val sims = values[6] as List<SimInfo>
         @Suppress("UNCHECKED_CAST")
-        val selected = values[6] as Set<Long>
+        val selected = values[7] as Set<Long>
         @Suppress("UNCHECKED_CAST")
-        val pendingDeletes = values[7] as Set<Long>
+        val pendingDeletes = values[8] as Set<Long>
         @Suppress("UNCHECKED_CAST")
-        val failedIds = values[8] as Set<Long>
+        val failedIds = values[9] as Set<Long>
         @Suppress("UNCHECKED_CAST")
-        val muted = values[9] as Set<String>
+        val muted = values[10] as Set<String>
+        @Suppress("UNCHECKED_CAST")
+        val reminders = values[11] as List<ReminderItem>
 
         val counts = mutableMapOf<InboxFilter, Int>()
         counts[InboxFilter.ALL] = all.count { it.unreadCount > 0 && it.threadId !in pendingDeletes }
@@ -96,12 +112,17 @@ class InboxViewModel(
         }
 
         val cleanedVisible = visible.filter { it.threadId !in pendingDeletes }
+        val now = System.currentTimeMillis()
+        val upcomingCount = reminders.count { isUpcomingReminder(it, now) }
 
         InboxUiState(
             selectedFilter = filter,
+            showReminders = remindersTab,
             unreadOnly = onlyUnread,
             threads = if (onlyUnread) cleanedVisible.filter { it.unreadCount > 0 } else cleanedVisible,
             unreadCounts = counts,
+            reminders = reminders,
+            upcomingRemindersCount = upcomingCount,
             selectedThreadIds = selected,
             pendingDeleteIds = pendingDeletes,
             failedThreadIds = failedIds,
@@ -116,12 +137,66 @@ class InboxViewModel(
     )
 
     fun selectFilter(filter: InboxFilter) {
+        showReminders.value = false
         selectedFilter.value = filter
+        selectedThreadIds.value = emptySet()
+    }
+
+    fun openRemindersTab() {
+        showReminders.value = true
         selectedThreadIds.value = emptySet()
     }
 
     fun toggleUnreadOnly() {
         unreadOnly.value = !unreadOnly.value
+    }
+
+    fun saveReminder(draft: ReminderDraftInput) {
+        viewModelScope.launch {
+            reminderRepository.saveReminder(
+                existingId = draft.existingId,
+                smsId = draft.smsId,
+                threadId = draft.threadId,
+                type = draft.type,
+                title = draft.title,
+                details = draft.details,
+                referenceId = draft.referenceId,
+                location = draft.location,
+                eventTimeMillis = draft.eventTimeMillis,
+                leadMinutes = draft.leadMinutes,
+                isManual = draft.existingId == null || draft.smsId == null
+            )
+            _toastMessage.tryEmit(if (draft.existingId == null) "Reminder added" else "Reminder updated")
+        }
+    }
+
+    fun toggleReminderDone(item: ReminderItem) {
+        viewModelScope.launch {
+            if (item.status == ReminderStatus.DONE) {
+                reminderRepository.reopen(item.id)
+                _toastMessage.tryEmit("Reminder restored")
+            } else {
+                reminderRepository.markDone(item.id)
+                _toastMessage.tryEmit("Marked done")
+            }
+        }
+    }
+
+    fun deleteReminder(item: ReminderItem) {
+        viewModelScope.launch {
+            reminderRepository.delete(item.id)
+            _toastMessage.tryEmit("Reminder deleted")
+        }
+    }
+
+    fun rescanReminders() {
+        viewModelScope.launch {
+            val count = reminderRepository.scanExistingMessages()
+            _toastMessage.tryEmit(
+                if (count == 0) "No new reminders found in recent SMS"
+                else "Updated $count reminder(s) from SMS"
+            )
+        }
     }
 
     fun toggleSelectThread(threadId: Long) {

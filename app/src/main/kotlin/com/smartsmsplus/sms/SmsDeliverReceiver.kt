@@ -110,6 +110,16 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                     )
                 )
 
+                runCatching {
+                    app.container.reminderRepository.processIncomingSms(
+                        smsId = smsId,
+                        threadId = threadId,
+                        rawAddress = address,
+                        body = body,
+                        timestamp = timestamp
+                    )
+                }
+
                 val prefs = app.container.prefsRepository.prefsFlow.first()
                 val normalizedSender = DisplayFormatters.normalizeSenderKey(address)
                 if (normalizedSender !in prefs.mutedSenders) {
