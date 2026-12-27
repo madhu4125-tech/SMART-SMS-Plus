@@ -111,7 +111,7 @@ class SmsRepository(
                 Result.success(Unit)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Exception) {
+            } catch (error: RuntimeException) {
                 Result.failure(error)
             }
         }
