@@ -259,6 +259,52 @@ class SmsRepository(
             Result.success(totalDeleted)
         }
 
+    /**
+     * Permanently deletes read, non-starred OTP messages in unpinned threads.
+     */
+    suspend fun cleanupReadOtpsNow(): Result<Int> =
+        withContext(Dispatchers.IO) {
+            if (!DefaultSmsHelper.isDefaultSmsApp(context)) {
+                return@withContext Result.failure(
+                    IllegalStateException("Set SMART SMS+ as default SMS app to permanently delete messages.")
+                )
+            }
+            val smsIds = messageDao.getDeletableReadOtpSmsIds()
+            if (smsIds.isEmpty()) return@withContext Result.success(0)
+
+            val affectedThreads = messageDao.getDeletableReadOtpThreadIds()
+            smsIds.chunked(200).forEach { chunk ->
+                val placeholders = chunk.joinToString(",") { "?" }
+                val args = chunk.map { it.toString() }.toTypedArray()
+                runCatching {
+                    context.contentResolver.delete(
+                        Telephony.Sms.CONTENT_URI,
+                        "${Telephony.Sms._ID} IN ($placeholders)",
+                        args
+                    )
+                }
+                messageDao.deleteByIds(chunk)
+            }
+
+            affectedThreads.forEach { recomputeThreadSummary(it) }
+            Result.success(smsIds.size)
+        }
+
+    fun observeFailedThreadIds(): Flow<Set<Long>> =
+        messageDao.observeFailedThreadIds().map { it.toSet() }
+
+    suspend fun retryFailedSms(message: SmsMessage, fallbackSubId: Int): Result<Long> =
+        withContext(Dispatchers.IO) {
+            val targetSubId = if (message.subId > 0) message.subId else fallbackSubId
+            // Remove the old failed row before re-sending so the thread stays clean.
+            runCatching {
+                val uri = ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, message.smsId)
+                context.contentResolver.delete(uri, null, null)
+            }
+            messageDao.deleteById(message.smsId)
+            smsSender.sendSms(message.address, message.body, targetSubId)
+        }
+
     private suspend fun recomputeThreadSummary(threadId: Long) {
         val latest = messageDao.getLatestForThread(threadId)
         if (latest == null) {
@@ -295,15 +341,34 @@ class SmsRepository(
 
     suspend fun searchMessages(rawQuery: String, filter: InboxFilter): List<SmsMessage> =
         withContext(Dispatchers.IO) {
-            val tokens = rawQuery.trim()
+            val trimmed = rawQuery.trim()
+            if (trimmed.isEmpty()) return@withContext emptyList()
+
+            val tokens = trimmed
                 .split(Regex("\\s+"))
                 .map { it.replace(Regex("[^\\p{L}\\p{N}]"), "") }
                 .filter { it.isNotEmpty() }
-            if (tokens.isEmpty()) return@withContext emptyList()
-            val ftsQuery = tokens.joinToString(" ") { "$it*" }
-            val matches = runCatching { messageDao.search(ftsQuery) }.getOrDefault(emptyList())
+
+            val ftsMatches = if (tokens.isNotEmpty()) {
+                val ftsQuery = tokens.joinToString(" ") { "$it*" }
+                runCatching { messageDao.search(ftsQuery) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+
+            // Also match saved contact / cleaned sender display names without requiring a DB migration.
+            val escapedPattern = "%${trimmed.replace("%", "").replace("_", "")}%"
+            val nameMatches = runCatching {
+                messageDao.searchByDisplayName(escapedPattern)
+            }.getOrDefault(emptyList())
+
+            val merged = (ftsMatches + nameMatches)
+                .distinctBy { it.smsId }
+                .sortedByDescending { it.timestamp }
+                .take(100)
                 .map { it.toDomain() }
-            if (filter.category == null) matches else matches.filter { it.category == filter.category }
+
+            if (filter.category == null) merged else merged.filter { it.category == filter.category }
         }
 
     fun observeSenderRules(): Flow<List<SenderRuleEntity>> = ruleDao.observeSenderRules()

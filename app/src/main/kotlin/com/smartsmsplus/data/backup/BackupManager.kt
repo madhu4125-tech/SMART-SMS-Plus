@@ -70,6 +70,7 @@ class BackupManager(
             prefsRepository.setOtpRetentionHours(payload.prefs.otpRetentionHours)
             prefsRepository.setPromoRetentionDays(payload.prefs.promoRetentionDays)
             prefsRepository.setSpamRetentionDays(payload.prefs.spamRetentionDays)
+            prefsRepository.setMutedSenders(payload.prefs.mutedSenders)
 
             RestoreSummary(payload.senderRules.size, payload.blockedKeywords.size)
         }

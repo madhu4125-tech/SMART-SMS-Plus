@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
 
             val inboxViewModel: InboxViewModel = viewModel(
                 factory = viewModelFactory {
-                    initializer { InboxViewModel(container.smsRepository) }
+                    initializer { InboxViewModel(container.smsRepository, container.prefsRepository) }
                 }
             )
             val inboxState by inboxViewModel.uiState.collectAsStateWithLifecycle()
@@ -98,7 +98,7 @@ class MainActivity : ComponentActivity() {
                 if (notificationThreadId > 0L) {
                     val target = notificationThreadId
                     pendingNotificationThreadId.longValue = -1L
-                    navController.navigate("conversation/$target") {
+                    navController.navigate("conversation/$target?focusSmsId=-1") {
                         launchSingleTop = true
                     }
                 }
@@ -157,7 +157,7 @@ class MainActivity : ComponentActivity() {
                             onSelectFilter = inboxViewModel::selectFilter,
                             onToggleUnreadOnly = inboxViewModel::toggleUnreadOnly,
                             onOpenThread = { threadId ->
-                                navController.navigate("conversation/$threadId")
+                                navController.navigate("conversation/$threadId?focusSmsId=-1")
                             },
                             onToggleSelectThread = inboxViewModel::toggleSelectThread,
                             onClearSelection = inboxViewModel::clearSelection,
@@ -171,6 +171,7 @@ class MainActivity : ComponentActivity() {
                             onFlushPendingDeletes = inboxViewModel::flushAllPendingDeletes,
                             onDeleteSelectedNow = inboxViewModel::deleteSelectedNow,
                             onCleanupCategoryNow = inboxViewModel::cleanupCurrentCategoryNow,
+                            onCleanupReadOtpsNow = inboxViewModel::cleanupReadOtpsNow,
                             onNewMessage = {
                                 navController.navigate("new_message")
                             },
@@ -195,8 +196,8 @@ class MainActivity : ComponentActivity() {
                             onSearch = { query, filter ->
                                 container.smsRepository.searchMessages(query, filter)
                             },
-                            onOpenThread = { threadId ->
-                                navController.navigate("conversation/$threadId")
+                            onOpenMessage = { threadId, smsId ->
+                                navController.navigate("conversation/$threadId?focusSmsId=$smsId")
                             }
                         )
                     }
@@ -207,8 +208,8 @@ class MainActivity : ComponentActivity() {
                         StarredScreen(
                             messages = starred,
                             onBack = { navController.popBackStack() },
-                            onOpenThread = { threadId ->
-                                navController.navigate("conversation/$threadId")
+                            onOpenMessage = { threadId, smsId ->
+                                navController.navigate("conversation/$threadId?focusSmsId=$smsId")
                             },
                             onUnstar = { msg ->
                                 scope.launch {
@@ -246,23 +247,39 @@ class MainActivity : ComponentActivity() {
                     }
 
                     composable(
-                        route = "conversation/{threadId}",
-                        arguments = listOf(navArgument("threadId") { type = NavType.LongType })
+                        route = "conversation/{threadId}?focusSmsId={focusSmsId}",
+                        arguments = listOf(
+                            navArgument("threadId") { type = NavType.LongType },
+                            navArgument("focusSmsId") {
+                                type = NavType.LongType
+                                defaultValue = -1L
+                            }
+                        )
                     ) { backStackEntry ->
                         val threadId = backStackEntry.arguments?.getLong("threadId") ?: return@composable
+                        val focusSmsId = backStackEntry.arguments?.getLong("focusSmsId") ?: -1L
                         val vm: ConversationViewModel = viewModel(
                             factory = viewModelFactory {
-                                initializer { ConversationViewModel(threadId, container.smsRepository) }
+                                initializer {
+                                    ConversationViewModel(
+                                        threadId = threadId,
+                                        repository = container.smsRepository,
+                                        prefsRepository = container.prefsRepository
+                                    )
+                                }
                             }
                         )
                         val state by vm.uiState.collectAsStateWithLifecycle()
                         ConversationScreen(
                             state = state,
                             toastFlow = vm.toastMessage,
+                            focusSmsId = focusSmsId,
                             onBack = { navController.popBackStack() },
                             onTogglePin = vm::togglePinned,
+                            onToggleMute = vm::toggleMuteSender,
                             onToggleStar = vm::toggleStar,
                             onDeleteMessage = vm::deleteMessage,
+                            onRetryMessage = vm::retryMessage,
                             onMoveSenderTo = vm::moveSenderTo,
                             onCycleSim = vm::cycleSim,
                             onSend = vm::sendMessage
@@ -271,18 +288,20 @@ class MainActivity : ComponentActivity() {
 
                     composable("new_message") {
                         NewMessageScreen(
+                            activeSims = container.smsRepository.getActiveSims(),
+                            defaultSubId = container.smsRepository.getDefaultSmsSubId(),
                             initialRecipient = smsLaunchRecipient.orEmpty(),
                             initialBody = smsLaunchBody,
                             onBack = { navController.popBackStack() },
-                            onSend = { recipient, body ->
+                            onSend = { recipient, body, selectedSubId ->
                                 scope.launch {
                                     val result = container.smsRepository.sendSms(
                                         recipient = recipient,
                                         body = body,
-                                        subId = container.smsRepository.getDefaultSmsSubId()
+                                        subId = selectedSubId
                                     )
                                     result.onSuccess { threadId ->
-                                        navController.navigate("conversation/$threadId") {
+                                        navController.navigate("conversation/$threadId?focusSmsId=-1") {
                                             popUpTo("inbox")
                                         }
                                     }

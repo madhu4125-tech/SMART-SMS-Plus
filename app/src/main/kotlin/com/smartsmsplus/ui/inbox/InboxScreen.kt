@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.MarkEmailRead
 import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
@@ -125,6 +126,7 @@ fun InboxScreen(
     onFlushPendingDeletes: () -> Unit,
     onDeleteSelectedNow: () -> Unit,
     onCleanupCategoryNow: () -> Unit,
+    onCleanupReadOtpsNow: () -> Unit,
     onNewMessage: () -> Unit,
     onOpenStarred: () -> Unit,
     onOpenRules: () -> Unit,
@@ -140,10 +142,12 @@ fun InboxScreen(
     var showMoveDialog by remember { mutableStateOf(false) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var showCleanupConfirm by remember { mutableStateOf(false) }
+    var showDeleteReadOtpsConfirm by remember { mutableStateOf(false) }
 
     val inSelectionMode = state.selectedThreadIds.isNotEmpty()
     val canCleanupTab = state.selectedFilter == InboxFilter.PROMOTIONS ||
         state.selectedFilter == InboxFilter.SPAM
+    val isOtpTab = state.selectedFilter == InboxFilter.OTP
 
     LaunchedEffect(toastFlow) {
         toastFlow.collect { msg ->
@@ -312,6 +316,15 @@ fun InboxScreen(
                                         onToggleUnreadOnly()
                                     }
                                 )
+                                if (isOtpTab) {
+                                    DropdownMenuItem(
+                                        text = { Text("Delete read OTPs") },
+                                        onClick = {
+                                            showTabMenu = false
+                                            showDeleteReadOtpsConfirm = true
+                                        }
+                                    )
+                                }
                                 if (canCleanupTab) {
                                     DropdownMenuItem(
                                         text = { Text("Clean up ${state.selectedFilter.label} now") },
@@ -426,10 +439,14 @@ fun InboxScreen(
                         ) {
                             items(state.threads, key = { it.threadId }) { thread ->
                             val isSelected = thread.threadId in state.selectedThreadIds
+                            val isMuted = thread.normalizedSender in state.mutedSenders
+                            val hasFailed = thread.threadId in state.failedThreadIds
                             SwipeableThreadRow(
                                 thread = thread,
                                 sims = state.activeSims,
                                 isSelected = isSelected,
+                                isMuted = isMuted,
+                                hasFailed = hasFailed,
                                 swipeEnabled = !inSelectionMode,
                                 onToggleRead = { onToggleThreadRead(thread) },
                                 onSwipeDelete = {
@@ -544,6 +561,32 @@ fun InboxScreen(
             }
         )
     }
+
+    if (showDeleteReadOtpsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteReadOtpsConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = { Text("Delete read OTPs?") },
+            text = {
+                Text("This permanently deletes all read, non-starred OTP messages in unpinned threads.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteReadOtpsConfirm = false
+                        onCleanupReadOtpsNow()
+                    }
+                ) {
+                    Text("Delete permanently", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteReadOtpsConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -595,6 +638,8 @@ private fun SwipeableThreadRow(
     thread: ThreadSummary,
     sims: List<SimInfo>,
     isSelected: Boolean,
+    isMuted: Boolean,
+    hasFailed: Boolean,
     swipeEnabled: Boolean,
     onToggleRead: () -> Unit,
     onSwipeDelete: () -> Unit,
@@ -667,6 +712,8 @@ private fun SwipeableThreadRow(
                 thread = thread,
                 sims = sims,
                 isSelected = isSelected,
+                isMuted = isMuted,
+                hasFailed = hasFailed,
                 onCopyOtp = onCopyOtp,
                 onClick = onClick,
                 onLongClick = onLongClick
@@ -737,13 +784,15 @@ private fun ThreadRow(
     thread: ThreadSummary,
     sims: List<SimInfo>,
     isSelected: Boolean,
+    isMuted: Boolean,
+    hasFailed: Boolean,
     onCopyOtp: (String) -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
     val isUnread = thread.unreadCount > 0
-    val simLabel = if (sims.size > 1 && thread.preferredSubId > 0) {
-        sims.firstOrNull { it.subId == thread.preferredSubId }?.displayLabel
+    val matchedSim = if (sims.size > 1 && thread.preferredSubId > 0) {
+        sims.firstOrNull { it.subId == thread.preferredSubId }
     } else {
         null
     }
@@ -784,9 +833,21 @@ private fun ThreadRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                if (simLabel != null) {
+                if (isMuted) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.Outlined.NotificationsOff,
+                        contentDescription = "Muted",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                if (matchedSim != null) {
                     Spacer(modifier = Modifier.width(8.dp))
-                    SimBadge(label = simLabel)
+                    SimBadge(
+                        label = matchedSim.displayLabel,
+                        slotIndex = matchedSim.slotIndex
+                    )
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 Text(
@@ -809,6 +870,14 @@ private fun ThreadRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (hasFailed) {
+                    Text(
+                        text = "Not sent · ",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 Text(
                     text = thread.snippet,
                     style = MaterialTheme.typography.bodyMedium,

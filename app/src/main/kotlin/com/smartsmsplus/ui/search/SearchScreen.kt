@@ -53,7 +53,7 @@ import com.smartsmsplus.ui.components.MonogramAvatar
 fun SearchScreen(
     onBack: () -> Unit,
     onSearch: suspend (query: String, filter: InboxFilter) -> List<SmsMessage>,
-    onOpenThread: (Long) -> Unit
+    onOpenMessage: (threadId: Long, smsId: Long) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(InboxFilter.ALL) }
@@ -99,7 +99,7 @@ fun SearchScreen(
                 ) {
                     if (query.isEmpty()) {
                         Text(
-                            text = "Search senders or messages…",
+                            text = "Search contacts, senders, or messages…",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -171,7 +171,7 @@ fun SearchScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onOpenThread(message.threadId) }
+                                    .clickable { onOpenMessage(message.threadId, message.smsId) }
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {

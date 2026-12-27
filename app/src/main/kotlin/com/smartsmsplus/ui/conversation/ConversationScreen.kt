@@ -6,6 +6,7 @@ import android.text.format.DateFormat
 import android.util.Patterns
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +40,8 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Star
@@ -98,10 +101,13 @@ import java.util.Date
 fun ConversationScreen(
     state: ConversationUiState,
     toastFlow: SharedFlow<String>,
+    focusSmsId: Long = -1L,
     onBack: () -> Unit,
     onTogglePin: () -> Unit,
+    onToggleMute: () -> Unit,
     onToggleStar: (SmsMessage) -> Unit,
     onDeleteMessage: (SmsMessage) -> Unit,
+    onRetryMessage: (SmsMessage) -> Unit,
     onMoveSenderTo: (Category, Boolean) -> Unit,
     onCycleSim: () -> Unit,
     onSend: (String) -> Unit
@@ -113,6 +119,8 @@ fun ConversationScreen(
     var activeMessageActions by remember { mutableStateOf<SmsMessage?>(null) }
     var partialCopyMessage by remember { mutableStateOf<SmsMessage?>(null) }
     var deleteConfirmMessage by remember { mutableStateOf<SmsMessage?>(null) }
+    var didHandleFocus by remember(focusSmsId) { mutableStateOf(false) }
+    var highlightedSmsId by remember(focusSmsId) { mutableStateOf(-1L) }
 
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -126,8 +134,20 @@ fun ConversationScreen(
         }
     }
 
-    LaunchedEffect(state.messages.size) {
-        if (state.messages.isNotEmpty()) {
+    LaunchedEffect(state.messages.size, focusSmsId) {
+        if (state.messages.isEmpty()) return@LaunchedEffect
+        if (focusSmsId > 0L && !didHandleFocus) {
+            val targetIdx = state.messages.indexOfFirst { it.smsId == focusSmsId }
+            if (targetIdx >= 0) {
+                didHandleFocus = true
+                highlightedSmsId = focusSmsId
+                listState.scrollToItem(targetIdx)
+                kotlinx.coroutines.delay(2_200L)
+                highlightedSmsId = -1L
+                return@LaunchedEffect
+            }
+        }
+        if (focusSmsId <= 0L || didHandleFocus) {
             listState.animateScrollToItem(state.messages.lastIndex)
         }
     }
@@ -154,12 +174,24 @@ fun ConversationScreen(
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
-                            Text(
-                                text = thread?.displayName ?: "Conversation",
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = thread?.displayName ?: "Conversation",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (state.isMuted) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.Outlined.NotificationsOff,
+                                        contentDescription = "Muted",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
                             if (thread != null) {
                                 Text(
                                     text = "${thread.category.displayName} · Raw ID: ${thread.rawAddress}",
@@ -192,6 +224,25 @@ fun ConversationScreen(
                             expanded = showOverflowMenu,
                             onDismissRequest = { showOverflowMenu = false }
                         ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (state.isMuted) "Unmute notifications" else "Mute notifications")
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (state.isMuted) {
+                                            Icons.Outlined.NotificationsActive
+                                        } else {
+                                            Icons.Outlined.NotificationsOff
+                                        },
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onToggleMute()
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("Move to…") },
                                 leadingIcon = {
@@ -236,12 +287,14 @@ fun ConversationScreen(
                     MessageBubble(
                         message = message,
                         sims = state.activeSims,
+                        isHighlighted = message.smsId == highlightedSmsId,
                         onCopyOtp = { code ->
                             clipboardManager.setText(AnnotatedString(code))
                             scope.launch {
                                 snackbarHostState.showSnackbar("Copied OTP $code", duration = SnackbarDuration.Short)
                             }
                         },
+                        onRetry = { onRetryMessage(message) },
                         onLongClick = { activeMessageActions = message }
                     )
                 }
@@ -429,7 +482,9 @@ private fun ActionRow(
 private fun MessageBubble(
     message: SmsMessage,
     sims: List<SimInfo>,
+    isHighlighted: Boolean,
     onCopyOtp: (String) -> Unit,
+    onRetry: () -> Unit,
     onLongClick: () -> Unit
 ) {
     val isOutgoing = message.direction == SmsDirection.OUTGOING
@@ -457,6 +512,12 @@ private fun MessageBubble(
         }
     }
 
+    val borderModifier = if (isHighlighted) {
+        Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, bubbleShape)
+    } else {
+        Modifier
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start
@@ -465,6 +526,7 @@ private fun MessageBubble(
             modifier = Modifier
                 .widthIn(max = 304.dp)
                 .clip(bubbleShape)
+                .then(borderModifier)
                 .background(if (isOutgoing) extras.bubbleOut else extras.bubbleIn)
                 .combinedClickable(
                     onClick = {},
@@ -516,6 +578,17 @@ private fun MessageBubble(
                     modifier = Modifier.size(14.dp)
                 )
             }
+        }
+        if (isOutgoing && message.status == DeliveryStatus.FAILED) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "Not sent · Tap to retry",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier
+                    .clickable(onClick = onRetry)
+                    .padding(vertical = 2.dp, horizontal = 2.dp)
+            )
         }
     }
 }
@@ -574,10 +647,8 @@ private fun ComposerBar(
     onCycleSim: () -> Unit,
     onSend: () -> Unit
 ) {
-    val selectedSimLabel = if (activeSims.size > 1) {
-        activeSims.firstOrNull { it.subId == selectedSubId }?.displayLabel
-            ?: activeSims.firstOrNull()?.displayLabel
-            ?: "SIM 1"
+    val selectedSim = if (activeSims.size > 1) {
+        activeSims.firstOrNull { it.subId == selectedSubId } ?: activeSims.firstOrNull()
     } else {
         null
     }
@@ -589,9 +660,10 @@ private fun ComposerBar(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (selectedSimLabel != null) {
+        if (selectedSim != null) {
             SimBadge(
-                label = selectedSimLabel,
+                label = selectedSim.displayLabel,
+                slotIndex = selectedSim.slotIndex,
                 modifier = Modifier
                     .clickable(onClick = onCycleSim)
                     .padding(vertical = 4.dp)

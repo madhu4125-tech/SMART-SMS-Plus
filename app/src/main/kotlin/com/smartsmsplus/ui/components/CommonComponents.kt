@@ -106,9 +106,17 @@ fun MonogramAvatar(
 @Composable
 fun SimBadge(
     label: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    slotIndex: Int = -1
 ) {
-    Box(
+    val isDark = LocalExtraColors.current.isDark
+    val dotColor = when (slotIndex) {
+        0 -> if (isDark) androidx.compose.ui.graphics.Color(0xFF2DD4BF) else androidx.compose.ui.graphics.Color(0xFF0D9488)
+        1 -> if (isDark) androidx.compose.ui.graphics.Color(0xFFFBBF24) else androidx.compose.ui.graphics.Color(0xFFD97706)
+        else -> null
+    }
+
+    Row(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
             .background(MaterialTheme.colorScheme.surfaceContainer)
@@ -117,8 +125,18 @@ fun SimBadge(
                 color = MaterialTheme.colorScheme.outlineVariant,
                 shape = RoundedCornerShape(6.dp)
             )
-            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
+        if (dotColor != null) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,

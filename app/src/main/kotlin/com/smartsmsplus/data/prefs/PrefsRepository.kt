@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.smartsmsplus.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -23,7 +24,8 @@ data class UserPrefs(
     val promoRetentionDays: Int = 0,
     val spamRetentionDays: Int = 0,
     val lastSyncTimestamp: Long = 0L,
-    val categorizerVersion: Int = 0
+    val categorizerVersion: Int = 0,
+    val mutedSenders: Set<String> = emptySet()
 )
 
 class PrefsRepository(private val context: Context) {
@@ -36,6 +38,7 @@ class PrefsRepository(private val context: Context) {
         val SPAM_RETENTION_DAYS = intPreferencesKey("spam_retention_days")
         val LAST_SYNC_TIMESTAMP = longPreferencesKey("last_sync_timestamp")
         val CATEGORIZER_VERSION = intPreferencesKey("categorizer_version")
+        val MUTED_SENDERS = stringSetPreferencesKey("muted_senders")
     }
 
     val prefsFlow: Flow<UserPrefs> = context.dataStore.data.map { prefs ->
@@ -51,7 +54,8 @@ class PrefsRepository(private val context: Context) {
             promoRetentionDays = prefs[Keys.PROMO_RETENTION_DAYS] ?: 0,
             spamRetentionDays = prefs[Keys.SPAM_RETENTION_DAYS] ?: 0,
             lastSyncTimestamp = prefs[Keys.LAST_SYNC_TIMESTAMP] ?: 0L,
-            categorizerVersion = prefs[Keys.CATEGORIZER_VERSION] ?: 0
+            categorizerVersion = prefs[Keys.CATEGORIZER_VERSION] ?: 0,
+            mutedSenders = prefs[Keys.MUTED_SENDERS] ?: emptySet()
         )
     }
 
@@ -85,6 +89,20 @@ class PrefsRepository(private val context: Context) {
 
     suspend fun setCategorizerVersion(version: Int) {
         context.dataStore.edit { it[Keys.CATEGORIZER_VERSION] = version }
+    }
+
+    suspend fun toggleMutedSender(normalizedSender: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.MUTED_SENDERS].orEmpty().toMutableSet()
+            if (!current.add(normalizedSender)) {
+                current.remove(normalizedSender)
+            }
+            prefs[Keys.MUTED_SENDERS] = current
+        }
+    }
+
+    suspend fun setMutedSenders(senders: Set<String>) {
+        context.dataStore.edit { it[Keys.MUTED_SENDERS] = senders }
     }
 
     companion object {

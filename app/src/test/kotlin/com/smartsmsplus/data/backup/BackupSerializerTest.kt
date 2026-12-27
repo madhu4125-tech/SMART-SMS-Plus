@@ -28,7 +28,8 @@ class BackupSerializerTest {
                 otpAutoCopy = true,
                 otpRetentionHours = 24,
                 promoRetentionDays = 30,
-                spamRetentionDays = 7
+                spamRetentionDays = 7,
+                mutedSenders = setOf("HDFCBK", "9876543210")
             )
         )
 
@@ -46,6 +47,7 @@ class BackupSerializerTest {
         assertEquals(24, decoded.prefs.otpRetentionHours)
         assertEquals(30, decoded.prefs.promoRetentionDays)
         assertEquals(7, decoded.prefs.spamRetentionDays)
+        assertEquals(setOf("HDFCBK", "9876543210"), decoded.prefs.mutedSenders)
     }
 
     @Test

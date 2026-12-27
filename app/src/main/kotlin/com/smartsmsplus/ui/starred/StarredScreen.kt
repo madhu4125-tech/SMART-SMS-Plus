@@ -40,7 +40,7 @@ import com.smartsmsplus.ui.components.MonogramAvatar
 fun StarredScreen(
     messages: List<SmsMessage>,
     onBack: () -> Unit,
-    onOpenThread: (Long) -> Unit,
+    onOpenMessage: (threadId: Long, smsId: Long) -> Unit,
     onUnstar: (SmsMessage) -> Unit
 ) {
     Scaffold(
@@ -84,7 +84,7 @@ fun StarredScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onOpenThread(message.threadId) }
+                            .clickable { onOpenMessage(message.threadId, message.smsId) }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {

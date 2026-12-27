@@ -164,6 +164,33 @@ interface MessageDao {
     )
     suspend fun getDeletableThreadIdsOlderThan(category: String, cutoffMs: Long): List<Long>
 
+    @Query(
+        """
+        SELECT m.smsId FROM messages m
+        INNER JOIN threads t ON m.threadId = t.threadId
+        WHERE m.category = 'OTP'
+          AND m.isRead = 1
+          AND m.isStarred = 0
+          AND t.isPinned = 0
+        """
+    )
+    suspend fun getDeletableReadOtpSmsIds(): List<Long>
+
+    @Query(
+        """
+        SELECT DISTINCT m.threadId FROM messages m
+        INNER JOIN threads t ON m.threadId = t.threadId
+        WHERE m.category = 'OTP'
+          AND m.isRead = 1
+          AND m.isStarred = 0
+          AND t.isPinned = 0
+        """
+    )
+    suspend fun getDeletableReadOtpThreadIds(): List<Long>
+
+    @Query("SELECT DISTINCT threadId FROM messages WHERE status = 4")
+    fun observeFailedThreadIds(): Flow<List<Long>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(messages: List<MessageEntity>)
 
@@ -219,6 +246,17 @@ interface MessageDao {
         """
     )
     suspend fun search(query: String): List<MessageEntity>
+
+    @Query(
+        """
+        SELECT m.* FROM messages m
+        INNER JOIN threads t ON m.threadId = t.threadId
+        WHERE t.displayName LIKE :pattern
+        ORDER BY m.timestamp DESC
+        LIMIT 100
+        """
+    )
+    suspend fun searchByDisplayName(pattern: String): List<MessageEntity>
 }
 
 @Dao

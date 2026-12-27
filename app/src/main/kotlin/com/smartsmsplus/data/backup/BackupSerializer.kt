@@ -61,6 +61,9 @@ object BackupSerializer {
                     put("otp_retention_hours", payload.prefs.otpRetentionHours)
                     put("promo_retention_days", payload.prefs.promoRetentionDays)
                     put("spam_retention_days", payload.prefs.spamRetentionDays)
+                    val mutedArray = JSONArray()
+                    payload.prefs.mutedSenders.sorted().forEach { mutedArray.put(it) }
+                    put("muted_senders", mutedArray)
                 }
             )
         }
@@ -112,13 +115,23 @@ object BackupSerializer {
             ThemeMode.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
         } ?: ThemeMode.DARK
 
+        val mutedSenders = mutableSetOf<String>()
+        val mutedArray = prefsObj?.optJSONArray("muted_senders")
+        if (mutedArray != null) {
+            for (i in 0 until mutedArray.length()) {
+                val sender = DisplayFormatters.normalizeSenderKey(mutedArray.optString(i))
+                if (sender.isNotBlank()) mutedSenders.add(sender)
+            }
+        }
+
         val prefs = UserPrefs(
             themeMode = theme,
             useDynamicColor = prefsObj?.optBoolean("use_dynamic_color", false) ?: false,
             otpAutoCopy = prefsObj?.optBoolean("otp_auto_copy", false) ?: false,
             otpRetentionHours = (prefsObj?.optInt("otp_retention_hours", 0) ?: 0).coerceAtLeast(0),
             promoRetentionDays = (prefsObj?.optInt("promo_retention_days", 0) ?: 0).coerceAtLeast(0),
-            spamRetentionDays = (prefsObj?.optInt("spam_retention_days", 0) ?: 0).coerceAtLeast(0)
+            spamRetentionDays = (prefsObj?.optInt("spam_retention_days", 0) ?: 0).coerceAtLeast(0),
+            mutedSenders = mutedSenders
         )
 
         BackupPayload(

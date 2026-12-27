@@ -2,6 +2,7 @@ package com.smartsmsplus.ui.inbox
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.smartsmsplus.data.prefs.PrefsRepository
 import com.smartsmsplus.data.repository.SmsRepository
 import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.InboxFilter
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -27,13 +29,16 @@ data class InboxUiState(
     val unreadCounts: Map<InboxFilter, Int> = emptyMap(),
     val selectedThreadIds: Set<Long> = emptySet(),
     val pendingDeleteIds: Set<Long> = emptySet(),
+    val failedThreadIds: Set<Long> = emptySet(),
+    val mutedSenders: Set<String> = emptySet(),
     val activeSims: List<SimInfo> = emptyList(),
     val syncState: SyncState = SyncState()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class InboxViewModel(
-    private val repository: SmsRepository
+    private val repository: SmsRepository,
+    private val prefsRepository: PrefsRepository
 ) : ViewModel() {
     private val selectedFilter = MutableStateFlow(InboxFilter.ALL)
     private val unreadOnly = MutableStateFlow(false)
@@ -48,6 +53,8 @@ class InboxViewModel(
     private val filteredThreadsFlow = selectedFilter.flatMapLatest { filter ->
         repository.observeThreads(filter)
     }
+    private val failedThreadIdsFlow = repository.observeFailedThreadIds()
+    private val mutedSendersFlow = prefsRepository.prefsFlow.map { it.mutedSenders }
 
     val uiState: StateFlow<InboxUiState> = combine(
         selectedFilter,
@@ -57,7 +64,9 @@ class InboxViewModel(
         repository.syncState,
         activeSims,
         selectedThreadIds,
-        pendingDeleteIds
+        pendingDeleteIds,
+        failedThreadIdsFlow,
+        mutedSendersFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val filter = values[0] as InboxFilter
@@ -73,6 +82,10 @@ class InboxViewModel(
         val selected = values[6] as Set<Long>
         @Suppress("UNCHECKED_CAST")
         val pendingDeletes = values[7] as Set<Long>
+        @Suppress("UNCHECKED_CAST")
+        val failedIds = values[8] as Set<Long>
+        @Suppress("UNCHECKED_CAST")
+        val muted = values[9] as Set<String>
 
         val counts = mutableMapOf<InboxFilter, Int>()
         counts[InboxFilter.ALL] = all.count { it.unreadCount > 0 && it.threadId !in pendingDeletes }
@@ -91,6 +104,8 @@ class InboxViewModel(
             unreadCounts = counts,
             selectedThreadIds = selected,
             pendingDeleteIds = pendingDeletes,
+            failedThreadIds = failedIds,
+            mutedSenders = muted,
             activeSims = sims,
             syncState = sync
         )
@@ -207,6 +222,21 @@ class InboxViewModel(
                     _toastMessage.tryEmit(
                         if (count == 0) "Nothing to clean up in ${cat.displayName}"
                         else "Deleted $count message(s) from ${cat.displayName}"
+                    )
+                }
+                .onFailure { err ->
+                    _toastMessage.tryEmit(err.message ?: "Cleanup failed")
+                }
+        }
+    }
+
+    fun cleanupReadOtpsNow() {
+        viewModelScope.launch {
+            repository.cleanupReadOtpsNow()
+                .onSuccess { count ->
+                    _toastMessage.tryEmit(
+                        if (count == 0) "No read OTPs to delete"
+                        else "Deleted $count read OTP(s)"
                     )
                 }
                 .onFailure { err ->

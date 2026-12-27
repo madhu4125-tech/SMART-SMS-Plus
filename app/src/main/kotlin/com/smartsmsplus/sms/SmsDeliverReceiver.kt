@@ -111,15 +111,18 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 )
 
                 val prefs = app.container.prefsRepository.prefsFlow.first()
-                app.container.notifier.showIncomingSms(
-                    smsId = smsId,
-                    threadId = threadId,
-                    displayName = displayName,
-                    body = body,
-                    category = result.category,
-                    otpCode = result.otpCode,
-                    autoCopyOtp = prefs.otpAutoCopy
-                )
+                val normalizedSender = DisplayFormatters.normalizeSenderKey(address)
+                if (normalizedSender !in prefs.mutedSenders) {
+                    app.container.notifier.showIncomingSms(
+                        smsId = smsId,
+                        threadId = threadId,
+                        displayName = displayName,
+                        body = body,
+                        category = result.category,
+                        otpCode = result.otpCode,
+                        autoCopyOtp = prefs.otpAutoCopy
+                    )
+                }
             } finally {
                 pendingResult.finish()
             }
