@@ -4,9 +4,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.smartsmsplus.MainActivity
@@ -118,6 +121,22 @@ class SmsNotifier(private val context: Context) {
             .setContentIntent(contentPendingIntent)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup("smart_sms_${category.name.lowercase()}")
+
+        if (category == Category.OTP || category == Category.TRANSACTIONS || category == Category.PERSONAL) {
+            val publicText = when (category) {
+                Category.OTP -> "New OTP message"
+                Category.TRANSACTIONS -> "New transaction alert"
+                else -> "New message"
+            }
+            val publicVersion = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(android.R.drawable.sym_action_chat)
+                .setContentTitle("SMART SMS+")
+                .setContentText(publicText)
+                .build()
+            builder
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicVersion)
+        }
 
         if (isOtpHero) {
             val code = otpCode!!
@@ -295,7 +314,17 @@ class SmsNotifier(private val context: Context) {
 
     private fun copyToClipboard(code: String) {
         val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
-        clipboard.setPrimaryClip(ClipData.newPlainText("OTP", code))
+        val clip = ClipData.newPlainText("OTP", code).apply {
+            description.extras = PersistableBundle().apply {
+                val key = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ClipDescription.EXTRA_IS_SENSITIVE
+                } else {
+                    "android.content.extra.IS_SENSITIVE"
+                }
+                putBoolean(key, true)
+            }
+        }
+        clipboard.setPrimaryClip(clip)
     }
 
     private fun channelFor(category: Category): String = when (category) {

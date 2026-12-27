@@ -2,9 +2,12 @@ package com.smartsmsplus.notification
 
 import android.content.BroadcastReceiver
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
 import com.smartsmsplus.SmartSmsApp
@@ -23,8 +26,18 @@ class NotificationActionReceiver : BroadcastReceiver() {
             ACTION_COPY_OTP -> {
                 if (!otpCode.isNullOrBlank()) {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    clipboard?.setPrimaryClip(ClipData.newPlainText("OTP", otpCode))
-                    Toast.makeText(context, "Copied OTP $otpCode", Toast.LENGTH_SHORT).show()
+                    val clip = ClipData.newPlainText("OTP", otpCode).apply {
+                        description.extras = PersistableBundle().apply {
+                            val key = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                ClipDescription.EXTRA_IS_SENSITIVE
+                            } else {
+                                "android.content.extra.IS_SENSITIVE"
+                            }
+                            putBoolean(key, true)
+                        }
+                    }
+                    clipboard?.setPrimaryClip(clip)
+                    Toast.makeText(context, "OTP copied", Toast.LENGTH_SHORT).show()
                 }
                 if (notificationId >= 0) {
                     NotificationManagerCompat.from(context).cancel(notificationId)
