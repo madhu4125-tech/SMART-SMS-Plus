@@ -111,7 +111,15 @@ class SmsRepository(
                 Result.success(Unit)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: RuntimeException) {
+            } catch (error: SecurityException) {
+                Result.failure(error)
+            } catch (error: IllegalArgumentException) {
+                Result.failure(error)
+            } catch (error: IllegalStateException) {
+                Result.failure(error)
+            } catch (error: android.database.SQLException) {
+                Result.failure(error)
+            } catch (error: UnsupportedOperationException) {
                 Result.failure(error)
             }
         }
