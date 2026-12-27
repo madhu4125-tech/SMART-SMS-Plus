@@ -128,6 +128,20 @@ detekt {
     baseline = file("detekt-baseline.xml")
 }
 
+// Enforce mandatory signing for release builds while leaving debug/test/lint tasks unaffected.
+tasks.matching {
+    it.name in setOf("assembleRelease", "bundleRelease", "packageRelease")
+}.configureEach {
+    doFirst {
+        if (!hasReleaseSigning) {
+            throw GradleException(
+                "Release signing is mandatory. Set SIGNING_KEYSTORE_PATH, SIGNING_KEYSTORE_PASSWORD, " +
+                    "SIGNING_KEY_ALIAS, and SIGNING_KEY_PASSWORD."
+            )
+        }
+    }
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
