@@ -160,6 +160,7 @@ class GitHubUpdater(private val context: Context) {
                 val expectedHex = fetchExpectedSha256(shaUrl)
                 val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
                 verifySha256FailClosed(actualHex, expectedHex).getOrThrow()
+                verifyDownloadedApkPackage(targetFile).getOrThrow()
 
                 onProgress(1f)
                 targetFile
@@ -170,6 +171,53 @@ class GitHubUpdater(private val context: Context) {
                 conn.disconnect()
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyDownloadedApkPackage(apkFile: File): Result<Unit> = runCatching {
+        val pm = context.packageManager
+        val flags = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            android.content.pm.PackageManager.GET_SIGNATURES
+        }
+
+        val installedInfo = pm.getPackageInfo(context.packageName, flags)
+        val archiveInfo = pm.getPackageArchiveInfo(apkFile.path, flags)
+            ?: error("Downloaded file is not a valid Android APK — update aborted.")
+
+        val installedVersion = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(installedInfo)
+        val archiveVersion = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(archiveInfo)
+        val installedCerts = extractSigningCertDigests(installedInfo)
+        val archiveCerts = extractSigningCertDigests(archiveInfo)
+
+        verifyApkMetadata(
+            expectedPackage = context.packageName,
+            installedVersionCode = installedVersion,
+            installedCertDigests = installedCerts,
+            archivePackage = archiveInfo.packageName,
+            archiveVersionCode = archiveVersion,
+            archiveCertDigests = archiveCerts
+        ).getOrThrow()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractSigningCertDigests(pkgInfo: android.content.pm.PackageInfo): Set<String> {
+        val signatures = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            val signingInfo = pkgInfo.signingInfo ?: return emptySet()
+            if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners
+            else signingInfo.signingCertificateHistory
+        } else {
+            pkgInfo.signatures
+        } ?: return emptySet()
+
+        return signatures.mapNotNull { sig ->
+            runCatching {
+                MessageDigest.getInstance("SHA-256")
+                    .digest(sig.toByteArray())
+                    .joinToString("") { "%02x".format(it) }
+            }.getOrNull()
+        }.toSet()
     }
 
     private fun fetchExpectedSha256(shaUrl: String): String? = runCatching {
@@ -206,6 +254,37 @@ class GitHubUpdater(private val context: Context) {
             } else {
                 Result.failure(IllegalStateException("SHA-256 checksum mismatch — download aborted."))
             }
+        }
+
+        fun verifyApkMetadata(
+            expectedPackage: String,
+            installedVersionCode: Long,
+            installedCertDigests: Set<String>,
+            archivePackage: String?,
+            archiveVersionCode: Long,
+            archiveCertDigests: Set<String>
+        ): Result<Unit> {
+            if (archivePackage.isNullOrBlank() || archivePackage != expectedPackage) {
+                return Result.failure(
+                    IllegalStateException("Update package name mismatch — install aborted.")
+                )
+            }
+            if (archiveVersionCode <= installedVersionCode) {
+                return Result.failure(
+                    IllegalStateException("Update version code is not newer than installed app — install aborted.")
+                )
+            }
+            if (installedCertDigests.isEmpty() || archiveCertDigests.isEmpty()) {
+                return Result.failure(
+                    IllegalStateException("Could not verify signing certificate — install aborted.")
+                )
+            }
+            if (installedCertDigests != archiveCertDigests) {
+                return Result.failure(
+                    IllegalStateException("Update signing certificate mismatch — install aborted.")
+                )
+            }
+            return Result.success(Unit)
         }
     }
 
