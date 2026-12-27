@@ -134,3 +134,116 @@ object DisplayFormatters {
         }
     }
 }
+
+data class ContactSuggestion(
+    val name: String,
+    val number: String,
+    val label: String? = null
+)
+
+object ContactSuggestionHelper {
+    /**
+     * Deduplicates synced contact duplicates (same contact name + normalized phone number),
+     * prefers entries that carry a phone type label (e.g. Mobile, Home, Work),
+     * ranks exact/prefix/word-prefix name matches first, and caps the result size.
+     */
+    fun dedupeAndRank(
+        raw: List<ContactSuggestion>,
+        query: String,
+        limit: Int = 8
+    ): List<ContactSuggestion> {
+        if (limit <= 0) return emptyList()
+        val normalizedQuery = query.trim().lowercase()
+
+        val unique = LinkedHashMap<Pair<String, String>, ContactSuggestion>()
+        for (item in raw) {
+            val number = item.number.trim()
+            if (number.isEmpty()) continue
+            val name = item.name.trim().ifEmpty { number }
+            val label = item.label?.trim()?.takeIf { it.isNotEmpty() }
+            val cleaned = ContactSuggestion(name = name, number = number, label = label)
+            val key = name.lowercase() to DisplayFormatters.normalizeSenderKey(number)
+
+            val existing = unique[key]
+            if (existing == null || (existing.label == null && cleaned.label != null)) {
+                unique[key] = cleaned
+            }
+        }
+
+        return unique.values
+            .sortedWith(
+                compareBy<ContactSuggestion>(
+                    { rankScore(it, normalizedQuery) },
+                    { it.name.lowercase() },
+                    { it.label.orEmpty().lowercase() },
+                    { it.number }
+                )
+            )
+            .take(limit)
+    }
+
+    private fun rankScore(item: ContactSuggestion, queryLower: String): Int {
+        if (queryLower.isEmpty()) return 5
+        val nameLower = item.name.lowercase()
+        val labelLower = item.label.orEmpty().lowercase()
+        return when {
+            nameLower == queryLower -> 0
+            nameLower.startsWith(queryLower) -> 1
+            nameLower.split(' ', '-', '_', '.').any { it.startsWith(queryLower) } -> 2
+            nameLower.contains(queryLower) -> 3
+            labelLower.isNotEmpty() && labelLower.contains(queryLower) -> 4
+            else -> 5
+        }
+    }
+}
+
+data class SmsSegmentInfo(
+    val count: Int,
+    val used: Int,
+    val remaining: Int
+) {
+    val label: String
+        get() {
+            val totalCapacity = used + remaining
+            return "$used/$totalCapacity · $count SMS"
+        }
+}
+
+object SmsSegmentHelper {
+    /**
+     * Converts Android's SmsMessage.calculateLength() triple into a readable segment summary.
+     */
+    fun fromCalculateLength(
+        msgCount: Int,
+        codeUnitCount: Int,
+        codeUnitsRemaining: Int
+    ): SmsSegmentInfo {
+        val safeCount = msgCount.coerceAtLeast(1)
+        val safeUsed = codeUnitCount.coerceAtLeast(0)
+        val safeRemaining = codeUnitsRemaining.coerceAtLeast(0)
+        return SmsSegmentInfo(
+            count = safeCount,
+            used = safeUsed,
+            remaining = safeRemaining
+        )
+    }
+
+    /**
+     * Simple JVM-safe fallback when Android telephony APIs are unavailable.
+     */
+    fun estimateFallback(text: String): SmsSegmentInfo {
+        val isGsmApprox = text.all { it.code < 128 }
+        val singleLimit = if (isGsmApprox) 160 else 70
+        val multiLimit = if (isGsmApprox) 153 else 67
+        val len = text.length
+        return if (len <= singleLimit) {
+            SmsSegmentInfo(count = 1, used = len, remaining = singleLimit - len)
+        } else {
+            val count = (len + multiLimit - 1) / multiLimit
+            val capacity = count * multiLimit
+            SmsSegmentInfo(count = count, used = len, remaining = capacity - len)
+        }
+    }
+}
+
+

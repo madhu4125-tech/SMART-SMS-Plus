@@ -287,13 +287,18 @@ class MainActivity : ComponentActivity() {
                     }
 
                     composable("new_message") {
+                        var isSending by remember { mutableStateOf(false) }
                         NewMessageScreen(
                             activeSims = container.smsRepository.getActiveSims(),
                             defaultSubId = container.smsRepository.getDefaultSmsSubId(),
                             initialRecipient = smsLaunchRecipient.orEmpty(),
                             initialBody = smsLaunchBody,
+                            isSending = isSending,
+                            onSearchContacts = { query -> container.contactResolver.searchContacts(query) },
                             onBack = { navController.popBackStack() },
                             onSend = { recipient, body, selectedSubId ->
+                                if (isSending) return@NewMessageScreen
+                                isSending = true
                                 scope.launch {
                                     val result = container.smsRepository.sendSms(
                                         recipient = recipient,
@@ -304,6 +309,8 @@ class MainActivity : ComponentActivity() {
                                         navController.navigate("conversation/$threadId?focusSmsId=-1") {
                                             popUpTo("inbox")
                                         }
+                                    }.onFailure {
+                                        isSending = false
                                     }
                                 }
                             }

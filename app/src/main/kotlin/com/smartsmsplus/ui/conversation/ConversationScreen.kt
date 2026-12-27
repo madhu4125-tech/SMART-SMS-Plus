@@ -653,50 +653,68 @@ private fun ComposerBar(
         null
     }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainer)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        if (selectedSim != null) {
-            SimBadge(
-                label = selectedSim.displayLabel,
-                slotIndex = selectedSim.slotIndex,
+        if (draft.isNotEmpty()) {
+            com.smartsmsplus.ui.components.SmsSegmentLabel(
+                text = draft,
                 modifier = Modifier
-                    .clickable(onClick = onCycleSim)
-                    .padding(vertical = 4.dp)
+                    .align(Alignment.End)
+                    .padding(end = 16.dp, top = 6.dp)
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = if (draft.isNotEmpty()) 4.dp else 8.dp,
+                    bottom = 8.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (selectedSim != null) {
+                SimBadge(
+                    label = selectedSim.displayLabel,
+                    slotIndex = selectedSim.slotIndex,
+                    modifier = Modifier
+                        .clickable(onClick = onCycleSim)
+                        .padding(vertical = 4.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            OutlinedTextField(
+                value = draft,
+                onValueChange = onDraftChange,
+                placeholder = { Text("Text message") },
+                singleLine = false,
+                maxLines = 4,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.weight(1f)
             )
             Spacer(modifier = Modifier.width(8.dp))
-        }
-        OutlinedTextField(
-            value = draft,
-            onValueChange = onDraftChange,
-            placeholder = { Text("Text message") },
-            singleLine = false,
-            maxLines = 4,
-            shape = RoundedCornerShape(24.dp),
-            modifier = Modifier.weight(1f)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(
-                    if (draft.isNotBlank()) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.outlineVariant
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (draft.isNotBlank()) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outlineVariant
+                    )
+                    .clickable(enabled = draft.isNotBlank(), onClick = onSend),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.Send,
+                    contentDescription = "Send",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(20.dp)
                 )
-                .clickable(enabled = draft.isNotBlank(), onClick = onSend),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Outlined.Send,
-                contentDescription = "Send",
-                tint = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(20.dp)
-            )
+            }
         }
     }
 }
