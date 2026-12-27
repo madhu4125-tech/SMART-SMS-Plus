@@ -25,8 +25,19 @@ jobs:
       - name: Run unit tests and assemble debug APK
         run: ./gradlew --stacktrace testDebugUnitTest assembleDebug
 
-      - name: Upload debug APK artifact
-        uses: actions/upload-artifact@v4
+      - name: Prepare debug APK and SHA-256 checksum
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          mkdir -p debug-assets
+          cp app/build/outputs/apk/debug/app-debug.apk debug-assets/SMART-SMS-Plus-debug.apk
+          (cd debug-assets && sha256sum SMART-SMS-Plus-debug.apk > SMART-SMS-Plus-debug.apk.sha256)
+
+      - name: Publish rolling debug-latest prerelease
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
         with:
-          name: smart-sms-plus-debug
-          path: app/build/outputs/apk/debug/*.apk
+          tag_name: debug-latest
+          name: Debug Latest (${{ github.sha }})
+          prerelease: true
+          make_latest: "false"
+          files: debug-assets/*
