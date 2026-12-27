@@ -1,6 +1,9 @@
 package com.smartsmsplus.ui.settings
 
+import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,16 +13,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -33,15 +39,21 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.smartsmsplus.BuildConfig
+import com.smartsmsplus.data.backup.RestoreSummary
 import com.smartsmsplus.data.prefs.UserPrefs
+import com.smartsmsplus.data.updater.GitHubUpdater
+import com.smartsmsplus.data.updater.ReleaseInfo
+import com.smartsmsplus.data.updater.UpdateCheckResult
 import com.smartsmsplus.domain.cleanup.CleanupPolicy
 import com.smartsmsplus.domain.model.ThemeMode
 import kotlinx.coroutines.launch
@@ -55,6 +67,7 @@ private data class PendingRetentionChange(
 @Composable
 fun SettingsScreen(
     prefs: UserPrefs,
+    updater: GitHubUpdater,
     onBack: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
@@ -62,11 +75,55 @@ fun SettingsScreen(
     onOtpRetentionChange: (Int) -> Unit,
     onPromoRetentionChange: (Int) -> Unit,
     onSpamRetentionChange: (Int) -> Unit,
-    onRunCleanupNow: suspend () -> Result<Int>
+    onRunCleanupNow: suspend () -> Result<Int>,
+    onExportBackup: suspend (Uri) -> Result<RestoreSummary>,
+    onImportBackup: suspend (Uri) -> Result<RestoreSummary>
 ) {
+    val context = LocalContext.current
     var pendingConfirm by remember { mutableStateOf<PendingRetentionChange?>(null) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var availableRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableFloatStateOf(0f) }
+
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                onExportBackup(uri)
+                    .onSuccess { summary ->
+                        snackbarHostState.showSnackbar(
+                            "Exported ${summary.senderRulesCount} rules & ${summary.blockedKeywordsCount} blocked keywords"
+                        )
+                    }
+                    .onFailure { err ->
+                        snackbarHostState.showSnackbar(err.message ?: "Export failed")
+                    }
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                onImportBackup(uri)
+                    .onSuccess { summary ->
+                        snackbarHostState.showSnackbar(
+                            "Imported ${summary.senderRulesCount} rules & ${summary.blockedKeywordsCount} blocked keywords"
+                        )
+                    }
+                    .onFailure { err ->
+                        snackbarHostState.showSnackbar(err.message ?: "Import failed")
+                    }
+            }
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -248,18 +305,135 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.outlineVariant
             )
 
-            SectionHeader("About")
+            SectionHeader("Backup & Restore (Rules & Settings)")
+            Text(
+                text = "Exports your manual sender rules, blocked keywords, and preferences as a local JSON file. SMS messages are not included.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = { exportLauncher.launch("smart-sms-plus-backup.json") }
+                ) {
+                    Text("Export JSON")
+                }
+                OutlinedButton(
+                    onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) }
+                ) {
+                    Text("Import JSON")
+                }
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 14.dp),
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
+
+            SectionHeader("About & Updates")
             Text(
                 text = "SMART SMS+ v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})",
                 style = MaterialTheme.typography.bodyLarge
             )
             Text(
-                text = "Local-only SMS processing · Built-in GitHub Releases updater lands in Milestone 4.",
+                text = "Local-only SMS processing. The only network request happens when you tap Check for Updates below (GitHub Releases: ${BuildConfig.GITHUB_REPO}).",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (isDownloadingUpdate) {
+                Text(
+                    text = "Downloading & verifying update… ${(downloadProgress * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelMedium
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { downloadProgress },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                Button(
+                    enabled = !isCheckingUpdate,
+                    onClick = {
+                        isCheckingUpdate = true
+                        scope.launch {
+                            when (val result = updater.checkForUpdate(BuildConfig.GITHUB_REPO, BuildConfig.VERSION_NAME)) {
+                                is UpdateCheckResult.UpdateAvailable -> {
+                                    availableRelease = result.release
+                                }
+                                is UpdateCheckResult.UpToDate -> {
+                                    snackbarHostState.showSnackbar("You're up to date (v${result.currentVersion})")
+                                }
+                                is UpdateCheckResult.Error -> {
+                                    snackbarHostState.showSnackbar(result.message)
+                                }
+                            }
+                            isCheckingUpdate = false
+                        }
+                    }
+                ) {
+                    Text(if (isCheckingUpdate) "Checking…" else "Check for Updates")
+                }
+            }
+
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+
+    availableRelease?.let { release ->
+        AlertDialog(
+            onDismissRequest = { availableRelease = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = { Text("Update available: ${release.tagName}") },
+            text = {
+                Column {
+                    Text(release.notes, style = MaterialTheme.typography.bodyMedium)
+                    if (release.sha256DownloadUrl != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "SHA-256 checksum will be verified before installing.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        availableRelease = null
+                        if (!updater.canInstallPackages()) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Allow 'Install unknown apps' for SMART SMS+, then tap Check for Updates again.")
+                            }
+                            context.startActivity(updater.createUnknownAppsSettingsIntent())
+                        } else {
+                            isDownloadingUpdate = true
+                            downloadProgress = 0f
+                            scope.launch {
+                                updater.downloadAndVerifyApk(release) { p ->
+                                    downloadProgress = p
+                                }.onSuccess { apk ->
+                                    isDownloadingUpdate = false
+                                    context.startActivity(updater.createInstallApkIntent(apk))
+                                }.onFailure { err ->
+                                    isDownloadingUpdate = false
+                                    snackbarHostState.showSnackbar(err.message ?: "Update failed")
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    Text("Download & Update")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { availableRelease = null }) {
+                    Text("Later")
+                }
+            }
+        )
     }
 
     pendingConfirm?.let { confirm ->
@@ -316,6 +490,7 @@ private fun ThemeOptionRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         RadioButton(selected = selected, onClick = onClick)
+        Spacer(modifier = Modifier.width(4.dp))
         Text(text = label, style = MaterialTheme.typography.bodyLarge)
     }
 }

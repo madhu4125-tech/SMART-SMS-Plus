@@ -121,6 +121,8 @@ fun InboxScreen(
     onDeleteSelectedNow: () -> Unit,
     onCleanupCategoryNow: () -> Unit,
     onNewMessage: () -> Unit,
+    onOpenStarred: () -> Unit,
+    onOpenRules: () -> Unit,
     onOpenSettings: () -> Unit,
     onSearchTap: () -> Unit
 ) {
@@ -163,24 +165,33 @@ fun InboxScreen(
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp)
                 )
                 NavigationDrawerItem(
-                    label = { Text("Starred (Milestone 4)") },
+                    label = { Text("Starred") },
                     icon = { Icon(Icons.Outlined.StarOutline, contentDescription = null) },
                     selected = false,
-                    onClick = { scope.launch { drawerState.close() } },
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        onOpenStarred()
+                    },
                     modifier = Modifier.padding(horizontal = 12.dp)
                 )
                 NavigationDrawerItem(
-                    label = { Text("Rules & Blocked (Milestone 4)") },
+                    label = { Text("Rules & Blocked") },
                     icon = { Icon(Icons.AutoMirrored.Outlined.Rule, contentDescription = null) },
                     selected = false,
-                    onClick = { scope.launch { drawerState.close() } },
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        onOpenRules()
+                    },
                     modifier = Modifier.padding(horizontal = 12.dp)
                 )
                 NavigationDrawerItem(
-                    label = { Text("Backup & Restore (Milestone 4)") },
+                    label = { Text("Backup & Restore") },
                     icon = { Icon(Icons.Outlined.Backup, contentDescription = null) },
                     selected = false,
-                    onClick = { scope.launch { drawerState.close() } },
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        onOpenSettings()
+                    },
                     modifier = Modifier.padding(horizontal = 12.dp)
                 )
                 NavigationDrawerItem(

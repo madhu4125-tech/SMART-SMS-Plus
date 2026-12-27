@@ -203,6 +203,9 @@ interface MessageDao {
     @Query("SELECT smsId FROM messages WHERE isStarred = 1")
     suspend fun getStarredIds(): List<Long>
 
+    @Query("SELECT * FROM messages WHERE isStarred = 1 ORDER BY timestamp DESC")
+    fun observeStarred(): Flow<List<MessageEntity>>
+
     @Query("SELECT MAX(timestamp) FROM messages")
     suspend fun getMaxTimestamp(): Long?
 

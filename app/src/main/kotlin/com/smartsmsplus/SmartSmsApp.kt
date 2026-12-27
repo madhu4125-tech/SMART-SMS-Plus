@@ -2,12 +2,14 @@ package com.smartsmsplus
 
 import android.app.Application
 import android.content.Context
+import com.smartsmsplus.data.backup.BackupManager
 import com.smartsmsplus.data.db.SmartSmsDatabase
 import com.smartsmsplus.data.prefs.PrefsRepository
 import com.smartsmsplus.data.repository.SmsRepository
 import com.smartsmsplus.data.telephony.ContactResolver
 import com.smartsmsplus.data.telephony.SimManager
 import com.smartsmsplus.data.telephony.TelephonySmsSync
+import com.smartsmsplus.data.updater.GitHubUpdater
 import com.smartsmsplus.domain.categorizer.RuleEngine
 import com.smartsmsplus.notification.SmsNotifier
 import com.smartsmsplus.sms.SmsSender
@@ -22,6 +24,8 @@ class AppContainer(context: Context) {
     val simManager: SimManager = SimManager(appContext)
     val ruleEngine: RuleEngine = RuleEngine()
     val notifier: SmsNotifier = SmsNotifier(appContext)
+    val backupManager: BackupManager = BackupManager(appContext, database.ruleDao(), prefsRepository)
+    val updater: GitHubUpdater = GitHubUpdater(appContext)
 
     private val smsSync: TelephonySmsSync = TelephonySmsSync(
         context = appContext,

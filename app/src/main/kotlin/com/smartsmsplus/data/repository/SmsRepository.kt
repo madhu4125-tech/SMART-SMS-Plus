@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.provider.Telephony
+import com.smartsmsplus.data.db.BlockedKeywordEntity
 import com.smartsmsplus.data.db.MessageDao
 import com.smartsmsplus.data.db.MessageEntity
 import com.smartsmsplus.data.db.RuleDao
@@ -289,6 +290,54 @@ class SmsRepository(
     fun getActiveSims(): List<SimInfo> = simManager.getActiveSims()
 
     fun getDefaultSmsSubId(): Int = simManager.getDefaultSmsSubId()
+
+    fun observeStarredMessages(): Flow<List<SmsMessage>> =
+        messageDao.observeStarred().map { rows -> rows.map { it.toDomain() } }
+
+    suspend fun searchMessages(rawQuery: String, filter: InboxFilter): List<SmsMessage> =
+        withContext(Dispatchers.IO) {
+            val tokens = rawQuery.trim()
+                .split(Regex("\\s+"))
+                .map { it.replace(Regex("[^\\p{L}\\p{N}]"), "") }
+                .filter { it.isNotEmpty() }
+            if (tokens.isEmpty()) return@withContext emptyList()
+            val ftsQuery = tokens.joinToString(" ") { "$it*" }
+            val matches = runCatching { messageDao.search(ftsQuery) }.getOrDefault(emptyList())
+                .map { it.toDomain() }
+            if (filter.category == null) matches else matches.filter { it.category == filter.category }
+        }
+
+    fun observeSenderRules(): Flow<List<SenderRuleEntity>> = ruleDao.observeSenderRules()
+
+    suspend fun saveSenderRule(normalizedSender: String, category: Category) {
+        ruleDao.upsertSenderRule(
+            SenderRuleEntity(
+                normalizedSender = normalizedSender,
+                category = category.name,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun deleteSenderRule(normalizedSender: String) {
+        ruleDao.deleteSenderRule(normalizedSender)
+    }
+
+    fun observeBlockedKeywords(): Flow<List<BlockedKeywordEntity>> = ruleDao.observeBlockedKeywords()
+
+    suspend fun addBlockedKeyword(keyword: String, isRegex: Boolean) {
+        ruleDao.insertBlockedKeyword(
+            BlockedKeywordEntity(
+                keyword = keyword.trim(),
+                isRegex = isRegex,
+                createdAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun deleteBlockedKeyword(id: Long) {
+        ruleDao.deleteBlockedKeyword(id)
+    }
 
     private fun ThreadEntity.toDomain() = ThreadSummary(
         threadId = threadId,

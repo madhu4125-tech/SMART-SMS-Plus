@@ -17,7 +17,7 @@ A simple, privacy-first personal SMS app for Android inspired by Microsoft SMS O
 - [x] **Milestone 1:** Project scaffold, AMOLED Black / Light theme, 2-step onboarding checklist, batched `Telephony.Sms` → Room sync, basic send/receive, CI & release signing workflows.
 - [x] **Milestone 2:** Hybrid categorization engine (DLT suffix hints, OTP/Transaction rules, `matchReason`), swipe actions with Undo, multi-select & bulk actions, inline OTP copy chips, partial `Select text` copy, 1-tap manual override.
 - [x] **Milestone 3:** Per-category notification channels (silent Promo/Spam), OTP hero notification actions, WorkManager permanent auto-cleanup (star/pin exempt).
-- [ ] **Milestone 4:** FTS4 search, Starred view, Rules & Blocked Keywords editor, SAF JSON rule backup/restore, built-in GitHub Releases in-place updater.
+- [x] **Milestone 4:** FTS4 search, Starred view, Rules & Blocked Keywords editor, SAF JSON rule backup/restore, built-in GitHub Releases in-place updater.
 
 ## One-Time Release Signing Setup (Browser Only — Google Cloud Shell)
 To support **in-place updates** without uninstalling, generate one permanent keystore and store it in GitHub Actions secrets:

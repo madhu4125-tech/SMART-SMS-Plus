@@ -1,0 +1,77 @@
+package com.smartsmsplus.data.backup
+
+import android.content.Context
+import android.net.Uri
+import com.smartsmsplus.data.db.RuleDao
+import com.smartsmsplus.data.prefs.PrefsRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+
+data class RestoreSummary(
+    val senderRulesCount: Int,
+    val blockedKeywordsCount: Int
+)
+
+class BackupManager(
+    private val context: Context,
+    private val ruleDao: RuleDao,
+    private val prefsRepository: PrefsRepository
+) {
+    suspend fun exportToUri(uri: Uri): Result<RestoreSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rules = ruleDao.getAllSenderRules()
+            val keywords = ruleDao.getAllBlockedKeywords()
+            val prefs = prefsRepository.prefsFlow.first()
+
+            val payload = BackupPayload(
+                schemaVersion = BackupSerializer.CURRENT_SCHEMA_VERSION,
+                exportedAt = System.currentTimeMillis(),
+                senderRules = rules,
+                blockedKeywords = keywords,
+                prefs = prefs
+            )
+            val json = BackupSerializer.encode(payload)
+            context.contentResolver.openOutputStream(uri)?.use { stream ->
+                stream.write(json.toByteArray(Charsets.UTF_8))
+                stream.flush()
+            } ?: error("Could not open destination file for writing")
+
+            RestoreSummary(rules.size, keywords.size)
+        }
+    }
+
+    suspend fun importFromUri(uri: Uri): Result<RestoreSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() }
+                ?: error("Could not open backup file for reading")
+
+            val payload = BackupSerializer.decode(json).getOrThrow()
+
+            payload.senderRules.forEach { rule ->
+                ruleDao.upsertSenderRule(rule)
+            }
+
+            val existingKeywords = ruleDao.getAllBlockedKeywords()
+                .map { it.keyword.lowercase() to it.isRegex }
+                .toHashSet()
+            payload.blockedKeywords.forEach { kw ->
+                val key = kw.keyword.lowercase() to kw.isRegex
+                if (key !in existingKeywords) {
+                    ruleDao.insertBlockedKeyword(kw.copy(id = 0))
+                    existingKeywords.add(key)
+                }
+            }
+
+            prefsRepository.setThemeMode(payload.prefs.themeMode)
+            prefsRepository.setUseDynamicColor(payload.prefs.useDynamicColor)
+            prefsRepository.setOtpAutoCopy(payload.prefs.otpAutoCopy)
+            prefsRepository.setOtpRetentionHours(payload.prefs.otpRetentionHours)
+            prefsRepository.setPromoRetentionDays(payload.prefs.promoRetentionDays)
+            prefsRepository.setSpamRetentionDays(payload.prefs.spamRetentionDays)
+
+            RestoreSummary(payload.senderRules.size, payload.blockedKeywords.size)
+        }
+    }
+}

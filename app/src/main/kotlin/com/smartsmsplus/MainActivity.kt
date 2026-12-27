@@ -34,7 +34,10 @@ import com.smartsmsplus.ui.conversation.ConversationViewModel
 import com.smartsmsplus.ui.conversation.NewMessageScreen
 import com.smartsmsplus.ui.inbox.InboxScreen
 import com.smartsmsplus.ui.inbox.InboxViewModel
+import com.smartsmsplus.ui.rules.RulesScreen
+import com.smartsmsplus.ui.search.SearchScreen
 import com.smartsmsplus.ui.settings.SettingsScreen
+import com.smartsmsplus.ui.starred.StarredScreen
 import com.smartsmsplus.ui.theme.SmartSmsTheme
 import kotlinx.coroutines.launch
 
@@ -156,11 +159,73 @@ class MainActivity : ComponentActivity() {
                             onNewMessage = {
                                 navController.navigate("new_message")
                             },
+                            onOpenStarred = {
+                                navController.navigate("starred")
+                            },
+                            onOpenRules = {
+                                navController.navigate("rules")
+                            },
                             onOpenSettings = {
                                 navController.navigate("settings")
                             },
                             onSearchTap = {
-                                // FTS4 search screen arrives in Milestone 4.
+                                navController.navigate("search")
+                            }
+                        )
+                    }
+
+                    composable("search") {
+                        SearchScreen(
+                            onBack = { navController.popBackStack() },
+                            onSearch = { query, filter ->
+                                container.smsRepository.searchMessages(query, filter)
+                            },
+                            onOpenThread = { threadId ->
+                                navController.navigate("conversation/$threadId")
+                            }
+                        )
+                    }
+
+                    composable("starred") {
+                        val starred by container.smsRepository.observeStarredMessages()
+                            .collectAsStateWithLifecycle(initialValue = emptyList())
+                        StarredScreen(
+                            messages = starred,
+                            onBack = { navController.popBackStack() },
+                            onOpenThread = { threadId ->
+                                navController.navigate("conversation/$threadId")
+                            },
+                            onUnstar = { msg ->
+                                scope.launch {
+                                    container.smsRepository.setMessageStarred(msg.smsId, false)
+                                }
+                            }
+                        )
+                    }
+
+                    composable("rules") {
+                        val senderRules by container.smsRepository.observeSenderRules()
+                            .collectAsStateWithLifecycle(initialValue = emptyList())
+                        val blockedKeywords by container.smsRepository.observeBlockedKeywords()
+                            .collectAsStateWithLifecycle(initialValue = emptyList())
+                        RulesScreen(
+                            senderRules = senderRules,
+                            blockedKeywords = blockedKeywords,
+                            onBack = { navController.popBackStack() },
+                            onAddSenderRule = { sender, category ->
+                                scope.launch { container.smsRepository.saveSenderRule(sender, category) }
+                            },
+                            onDeleteSenderRule = { sender ->
+                                scope.launch { container.smsRepository.deleteSenderRule(sender) }
+                            },
+                            onAddBlockedKeyword = { keyword, isRegex ->
+                                scope.launch { container.smsRepository.addBlockedKeyword(keyword, isRegex) }
+                            },
+                            onDeleteBlockedKeyword = { id ->
+                                scope.launch { container.smsRepository.deleteBlockedKeyword(id) }
+                            },
+                            onReapplyRules = {
+                                inboxViewModel.refreshSimsAndSync(forceFull = true)
                             }
                         )
                     }
@@ -214,6 +279,7 @@ class MainActivity : ComponentActivity() {
                     composable("settings") {
                         SettingsScreen(
                             prefs = prefs,
+                            updater = container.updater,
                             onBack = { navController.popBackStack() },
                             onThemeModeChange = { mode ->
                                 scope.launch { container.prefsRepository.setThemeMode(mode) }
@@ -241,7 +307,9 @@ class MainActivity : ComponentActivity() {
                                         spamRetentionDays = prefs.spamRetentionDays
                                     )
                                 )
-                            }
+                            },
+                            onExportBackup = { uri -> container.backupManager.exportToUri(uri) },
+                            onImportBackup = { uri -> container.backupManager.importFromUri(uri) }
                         )
                     }
                 }
