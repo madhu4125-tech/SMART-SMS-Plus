@@ -11,14 +11,13 @@ import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
 import com.smartsmsplus.SmartSmsApp
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import com.smartsmsplus.sms.SmsDeliverReceiver
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
-        val smsId = intent.getLongExtra(EXTRA_SMS_ID, -1L)
         val threadId = intent.getLongExtra(EXTRA_THREAD_ID, -1L)
         val otpCode = intent.getStringExtra(EXTRA_OTP_CODE)
 
@@ -48,11 +47,13 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 if (threadId <= 0L) return
                 val pendingResult = goAsync()
                 val app = context.applicationContext as SmartSmsApp
-                CoroutineScope(Dispatchers.IO).launch {
+                app.container.applicationScope.launch {
                     try {
-                        app.container.smsRepository.markThreadRead(threadId, isRead = true)
-                        if (notificationId >= 0) {
-                            NotificationManagerCompat.from(context).cancel(notificationId)
+                        withTimeout(SmsDeliverReceiver.RECEIVER_TIMEOUT_MS) {
+                            app.container.smsRepository.markThreadRead(threadId, isRead = true)
+                            if (notificationId >= 0) {
+                                NotificationManagerCompat.from(context).cancel(notificationId)
+                            }
                         }
                     } finally {
                         pendingResult.finish()
@@ -65,11 +66,13 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 if (reminderId <= 0L) return
                 val pendingResult = goAsync()
                 val app = context.applicationContext as SmartSmsApp
-                CoroutineScope(Dispatchers.IO).launch {
+                app.container.applicationScope.launch {
                     try {
-                        app.container.reminderRepository.markDone(reminderId)
-                        if (notificationId >= 0) {
-                            NotificationManagerCompat.from(context).cancel(notificationId)
+                        withTimeout(SmsDeliverReceiver.RECEIVER_TIMEOUT_MS) {
+                            app.container.reminderRepository.markDone(reminderId)
+                            if (notificationId >= 0) {
+                                NotificationManagerCompat.from(context).cancel(notificationId)
+                            }
                         }
                     } finally {
                         pendingResult.finish()
@@ -82,11 +85,13 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 if (reminderId <= 0L) return
                 val pendingResult = goAsync()
                 val app = context.applicationContext as SmartSmsApp
-                CoroutineScope(Dispatchers.IO).launch {
+                app.container.applicationScope.launch {
                     try {
-                        app.container.reminderRepository.snooze(reminderId, minutes = 30)
-                        if (notificationId >= 0) {
-                            NotificationManagerCompat.from(context).cancel(notificationId)
+                        withTimeout(SmsDeliverReceiver.RECEIVER_TIMEOUT_MS) {
+                            app.container.reminderRepository.snooze(reminderId, minutes = 30)
+                            if (notificationId >= 0) {
+                                NotificationManagerCompat.from(context).cancel(notificationId)
+                            }
                         }
                     } finally {
                         pendingResult.finish()

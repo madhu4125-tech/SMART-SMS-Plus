@@ -17,10 +17,14 @@ import com.smartsmsplus.notification.SmsNotifier
 import com.smartsmsplus.reminder.ReminderScheduler
 import com.smartsmsplus.sms.SmsSender
 import com.smartsmsplus.work.AutoCleanupWorker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
 
+    val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val database: SmartSmsDatabase = SmartSmsDatabase.create(appContext)
     val prefsRepository: PrefsRepository = PrefsRepository(appContext)
     val contactResolver: ContactResolver = ContactResolver(appContext)

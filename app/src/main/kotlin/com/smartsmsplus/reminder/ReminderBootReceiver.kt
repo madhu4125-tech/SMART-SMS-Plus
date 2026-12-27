@@ -4,9 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.smartsmsplus.SmartSmsApp
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import com.smartsmsplus.sms.SmsDeliverReceiver
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 /**
  * Restores scheduled reminder alarms after device reboot or in-place app update.
@@ -24,9 +24,11 @@ class ReminderBootReceiver : BroadcastReceiver() {
 
         val pendingResult = goAsync()
         val app = context.applicationContext as SmartSmsApp
-        CoroutineScope(Dispatchers.IO).launch {
+        app.container.applicationScope.launch {
             try {
-                app.container.reminderRepository.rescheduleAllActive()
+                withTimeout(SmsDeliverReceiver.RECEIVER_TIMEOUT_MS) {
+                    app.container.reminderRepository.rescheduleAllActive()
+                }
             } finally {
                 pendingResult.finish()
             }

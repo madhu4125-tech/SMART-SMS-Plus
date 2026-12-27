@@ -9,9 +9,8 @@ import android.content.Intent
 import android.provider.Telephony
 import com.smartsmsplus.SmartSmsApp
 import com.smartsmsplus.domain.model.DeliveryStatus
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 class SmsStatusReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -38,21 +37,23 @@ class SmsStatusReceiver : BroadcastReceiver() {
 
         val pendingResult = goAsync()
         val app = context.applicationContext as SmartSmsApp
-        CoroutineScope(Dispatchers.IO).launch {
+        app.container.applicationScope.launch {
             try {
-                app.container.database.messageDao().updateStatus(smsId, newStatus.code)
+                withTimeout(SmsDeliverReceiver.RECEIVER_TIMEOUT_MS) {
+                    app.container.database.messageDao().updateStatus(smsId, newStatus.code)
 
-                val uri = ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, smsId)
-                val values = ContentValues().apply {
-                    when (newStatus) {
-                        DeliveryStatus.DELIVERED -> put(Telephony.Sms.STATUS, Telephony.Sms.STATUS_COMPLETE)
-                        DeliveryStatus.SENT -> put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_SENT)
-                        DeliveryStatus.FAILED -> put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_FAILED)
-                        else -> Unit
+                    val uri = ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, smsId)
+                    val values = ContentValues().apply {
+                        when (newStatus) {
+                            DeliveryStatus.DELIVERED -> put(Telephony.Sms.STATUS, Telephony.Sms.STATUS_COMPLETE)
+                            DeliveryStatus.SENT -> put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_SENT)
+                            DeliveryStatus.FAILED -> put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_FAILED)
+                            else -> Unit
+                        }
                     }
-                }
-                if (values.size() > 0) {
-                    runCatching { context.contentResolver.update(uri, values, null, null) }
+                    if (values.size() > 0) {
+                        runCatching { context.contentResolver.update(uri, values, null, null) }
+                    }
                 }
             } finally {
                 pendingResult.finish()

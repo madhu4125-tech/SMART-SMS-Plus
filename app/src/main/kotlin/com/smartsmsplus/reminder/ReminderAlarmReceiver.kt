@@ -5,9 +5,9 @@ import android.content.Context
 import android.content.Intent
 import com.smartsmsplus.SmartSmsApp
 import com.smartsmsplus.domain.model.ReminderStatus
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import com.smartsmsplus.sms.SmsDeliverReceiver
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 class ReminderAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -17,13 +17,15 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
 
         val pendingResult = goAsync()
         val app = context.applicationContext as SmartSmsApp
-        CoroutineScope(Dispatchers.IO).launch {
+        app.container.applicationScope.launch {
             try {
-                val repo = app.container.reminderRepository
-                val item = repo.getById(reminderId) ?: return@launch
-                if (item.status != ReminderStatus.ACTIVE) return@launch
-                app.container.notifier.showReminderNotification(item)
-                repo.markNotified(reminderId)
+                withTimeout(SmsDeliverReceiver.RECEIVER_TIMEOUT_MS) {
+                    val repo = app.container.reminderRepository
+                    val item = repo.getById(reminderId) ?: return@withTimeout
+                    if (item.status != ReminderStatus.ACTIVE) return@withTimeout
+                    app.container.notifier.showReminderNotification(item)
+                    repo.markNotified(reminderId)
+                }
             } finally {
                 pendingResult.finish()
             }
