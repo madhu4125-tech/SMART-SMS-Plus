@@ -1,6 +1,5 @@
 package com.smartsmsplus.ui.search
 
-import android.text.format.DateUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -196,12 +195,7 @@ fun SearchScreen(
                                             modifier = Modifier.weight(1f)
                                         )
                                         Text(
-                                            text = DateUtils.getRelativeTimeSpanString(
-                                                message.timestamp,
-                                                System.currentTimeMillis(),
-                                                DateUtils.MINUTE_IN_MILLIS,
-                                                DateUtils.FORMAT_ABBREV_RELATIVE
-                                            ).toString(),
+                                            text = DisplayFormatters.formatSmsDate(message.timestamp),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

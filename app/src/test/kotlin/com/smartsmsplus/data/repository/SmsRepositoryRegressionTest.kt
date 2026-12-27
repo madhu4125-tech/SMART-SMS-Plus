@@ -223,6 +223,48 @@ class SmsRepositoryRegressionTest {
     }
 
     @Test
+    fun localReadMarksSurviveReconcileWhenNotDefaultSmsApp() = runBlocking {
+        seedThread(1L, "HDFCBK", "PERSONAL", unreadCount = 1)
+        seedMessage(11L, 1L, "HDFCBK", "Hello", fakeNowMs - 1_000L, "PERSONAL", isRead = false)
+        fakeProvider.rows[11L] = FakeSmsRow(11L, 1L, "HDFCBK", "Hello", fakeNowMs - 1_000L, isRead = false)
+
+        seedThread(2L, "MOM", "PERSONAL", unreadCount = 1)
+        seedMessage(21L, 2L, "MOM", "Call me", fakeNowMs - 500L, "PERSONAL", isRead = false)
+        fakeProvider.rows[21L] = FakeSmsRow(21L, 2L, "MOM", "Call me", fakeNowMs - 500L, isRead = true)
+
+        defaultSmsFlag = false
+        assertTrue(repository.markThreadRead(1L, isRead = true).isSuccess)
+        assertEquals(true, db.messageDao().getById(11L)?.isRead)
+        assertEquals(0, db.threadDao().getById(1L)?.unreadCount)
+
+        // Simulate app restart with a fresh TelephonySmsSync instance.
+        val restartedSync = TelephonySmsSync(
+            context = app,
+            threadDao = db.threadDao(),
+            messageDao = db.messageDao(),
+            ruleDao = db.ruleDao(),
+            contactResolver = contactResolver,
+            ruleEngine = RuleEngine()
+        )
+        assertTrue(restartedSync.reconcileWithProvider())
+
+        // Thread 1 stays read locally even though provider still says unread.
+        assertEquals(true, db.messageDao().getById(11L)?.isRead)
+        assertEquals(0, db.threadDao().getById(1L)?.unreadCount)
+        // Thread 2 (no local override) still adopts external read state from provider.
+        assertEquals(true, db.messageDao().getById(21L)?.isRead)
+        assertEquals(0, db.threadDao().getById(2L)?.unreadCount)
+
+        // Once the provider catches up, the override clears and later external unread flips sync normally.
+        fakeProvider.rows[11L] = fakeProvider.rows[11L]!!.copy(isRead = true)
+        assertTrue(restartedSync.reconcileWithProvider())
+        fakeProvider.rows[11L] = fakeProvider.rows[11L]!!.copy(isRead = false)
+        assertTrue(restartedSync.reconcileWithProvider())
+        assertEquals(false, db.messageDao().getById(11L)?.isRead)
+        assertEquals(1, db.threadDao().getById(1L)?.unreadCount)
+    }
+
+    @Test
     fun bulkMarkReadHandlesMixedOtpThreadsAndRespectsDefaultSmsRole() = runBlocking {
         val recentOtpTs = fakeNowMs - 60_000L
         // Mixed thread: latest message is TRANSACTIONS, but contains a recent OTP message.

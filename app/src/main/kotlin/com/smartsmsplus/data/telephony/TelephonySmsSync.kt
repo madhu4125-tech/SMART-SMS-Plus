@@ -431,6 +431,33 @@ class TelephonySmsSync(
         waitDeferred.await()
     }
 
+    private val localReadPrefs by lazy {
+        context.getSharedPreferences(LOCAL_READ_OVERRIDES_PREFS, Context.MODE_PRIVATE)
+    }
+
+    fun recordLocalReadOverrides(smsIds: Collection<Long>, isRead: Boolean) {
+        val positiveIds = smsIds.filter { it > 0L }
+        if (positiveIds.isEmpty()) return
+        localReadPrefs.edit().apply {
+            positiveIds.forEach { putBoolean(it.toString(), isRead) }
+        }.apply()
+    }
+
+    fun clearLocalReadOverrides(smsIds: Collection<Long>) {
+        val positiveIds = smsIds.filter { it > 0L }
+        if (positiveIds.isEmpty()) return
+        localReadPrefs.edit().apply {
+            positiveIds.forEach { remove(it.toString()) }
+        }.apply()
+    }
+
+    private fun loadLocalReadOverrides(): Map<Long, Boolean> =
+        localReadPrefs.all.entries.mapNotNull { (key, value) ->
+            val smsId = key.toLongOrNull() ?: return@mapNotNull null
+            val readState = value as? Boolean ?: return@mapNotNull null
+            smsId to readState
+        }.toMap()
+
     private suspend fun reconcileLocked(): Boolean {
         val providerStates = HashMap<Long, Boolean>()
         val cursor = runCatching {
@@ -451,19 +478,39 @@ class TelephonySmsSync(
             }
         }
 
+        val localOverrides = loadLocalReadOverrides()
+        val clearedOverrides = ArrayList<Long>()
         val roomStates = messageDao.getAllPositiveIdStates()
         val deletedIds = ArrayList<Long>()
         val affectedThreads = HashSet<Long>()
 
         for (row in roomStates) {
             val providerRead = providerStates[row.smsId]
-            if (providerRead == null) {
-                deletedIds.add(row.smsId)
-                affectedThreads.add(row.threadId)
-            } else if (providerRead != row.isRead) {
-                messageDao.setReadById(row.smsId, providerRead)
-                affectedThreads.add(row.threadId)
+            val localOverride = localOverrides[row.smsId]
+            when {
+                providerRead == null -> {
+                    deletedIds.add(row.smsId)
+                    affectedThreads.add(row.threadId)
+                    if (localOverride != null) clearedOverrides.add(row.smsId)
+                }
+                localOverride != null -> {
+                    if (providerRead == localOverride) {
+                        clearedOverrides.add(row.smsId)
+                    }
+                    if (row.isRead != localOverride) {
+                        messageDao.setReadById(row.smsId, localOverride)
+                        affectedThreads.add(row.threadId)
+                    }
+                }
+                providerRead != row.isRead -> {
+                    messageDao.setReadById(row.smsId, providerRead)
+                    affectedThreads.add(row.threadId)
+                }
             }
+        }
+
+        if (clearedOverrides.isNotEmpty()) {
+            clearLocalReadOverrides(clearedOverrides)
         }
 
         if (deletedIds.isNotEmpty()) {
@@ -502,5 +549,6 @@ class TelephonySmsSync(
     companion object {
         const val BATCH_SIZE = 500
         const val RECENT_OTP_WINDOW_MS = 24L * 60L * 60L * 1000L
+        private const val LOCAL_READ_OVERRIDES_PREFS = "local_read_overrides"
     }
 }

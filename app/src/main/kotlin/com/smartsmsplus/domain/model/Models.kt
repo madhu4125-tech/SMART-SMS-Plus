@@ -134,6 +134,18 @@ object DisplayFormatters {
             }
         }
     }
+
+    private val smsDateFormatter = java.time.format.DateTimeFormatter.ofPattern("dd/MM/yy")
+
+    /**
+     * Formats an SMS timestamp strictly as dd/MM/yy (no relative labels like Today or Yesterday).
+     */
+    fun formatSmsDate(
+        timestampMillis: Long,
+        zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault()
+    ): String = java.time.Instant.ofEpochMilli(timestampMillis)
+        .atZone(zoneId)
+        .format(smsDateFormatter)
 }
 
 data class ContactSuggestion(

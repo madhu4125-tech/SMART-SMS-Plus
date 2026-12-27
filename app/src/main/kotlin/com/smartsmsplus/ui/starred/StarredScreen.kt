@@ -1,6 +1,5 @@
 package com.smartsmsplus.ui.starred
 
-import android.text.format.DateUtils
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -108,12 +107,7 @@ fun StarredScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    text = DateUtils.getRelativeTimeSpanString(
-                                        message.timestamp,
-                                        System.currentTimeMillis(),
-                                        DateUtils.MINUTE_IN_MILLIS,
-                                        DateUtils.FORMAT_ABBREV_RELATIVE
-                                    ).toString(),
+                                    text = DisplayFormatters.formatSmsDate(message.timestamp),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

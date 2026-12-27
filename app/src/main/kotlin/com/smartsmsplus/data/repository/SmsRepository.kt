@@ -83,8 +83,9 @@ class SmsRepository(
                 if (ids.isEmpty()) return@withContext Result.success(Unit)
 
                 ids.chunked(PROVIDER_BATCH_SIZE).forEach { chunk ->
+                    val wroteToProvider = isDefaultSmsApp()
                     // Update Android's source of truth first. If it rejects the write, Room stays unchanged.
-                    if (isDefaultSmsApp()) {
+                    if (wroteToProvider) {
                         val placeholders = chunk.joinToString(",") { "?" }
                         val args = chunk.map { it.toString() }.toTypedArray()
                         val values = ContentValues().apply {
@@ -98,6 +99,7 @@ class SmsRepository(
                         )
                     }
 
+                    val smsIds = chunk.flatMap { messageDao.getSmsIdsForThread(it) }
                     messageDao.setThreadsRead(chunk, isRead = isRead)
                     if (isRead) {
                         threadDao.clearUnreadByIds(chunk)
@@ -106,6 +108,12 @@ class SmsRepository(
                             val unreadCount = messageDao.countUnreadIncoming(threadId).coerceAtLeast(1)
                             threadDao.setUnreadCount(threadId, unreadCount)
                         }
+                    }
+
+                    if (wroteToProvider) {
+                        smsSync.clearLocalReadOverrides(smsIds)
+                    } else {
+                        smsSync.recordLocalReadOverrides(smsIds, isRead)
                     }
                 }
                 Result.success(Unit)

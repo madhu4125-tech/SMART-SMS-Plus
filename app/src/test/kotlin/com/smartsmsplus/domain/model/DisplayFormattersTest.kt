@@ -59,4 +59,16 @@ class DisplayFormattersTest {
         assertEquals("Jio", mixedLabeled[0].displayLabel)
         assertEquals("BSNL", mixedLabeled[1].displayLabel)
     }
+
+    @Test
+    fun formatsSmsDateAsDdMmYy() {
+        val ist = java.time.ZoneId.of("Asia/Kolkata")
+        val ts = java.time.LocalDateTime.of(2026, 12, 27, 14, 30)
+            .atZone(ist).toInstant().toEpochMilli()
+        assertEquals("27/12/26", DisplayFormatters.formatSmsDate(ts, ist))
+
+        val earlier = java.time.LocalDateTime.of(2025, 1, 5, 9, 0)
+            .atZone(ist).toInstant().toEpochMilli()
+        assertEquals("05/01/25", DisplayFormatters.formatSmsDate(earlier, ist))
+    }
 }

@@ -1,6 +1,6 @@
 package com.smartsmsplus.ui.inbox
 
-import android.text.format.DateUtils
+import com.smartsmsplus.domain.model.DisplayFormatters
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -964,12 +964,7 @@ private fun ThreadRow(
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 Text(
-                    text = DateUtils.getRelativeTimeSpanString(
-                        thread.lastMessageAt,
-                        System.currentTimeMillis(),
-                        DateUtils.MINUTE_IN_MILLIS,
-                        DateUtils.FORMAT_ABBREV_RELATIVE
-                    ).toString(),
+                    text = DisplayFormatters.formatSmsDate(thread.lastMessageAt),
                     style = MaterialTheme.typography.labelSmall,
                     color = if (isUnread) {
                         MaterialTheme.colorScheme.primary
