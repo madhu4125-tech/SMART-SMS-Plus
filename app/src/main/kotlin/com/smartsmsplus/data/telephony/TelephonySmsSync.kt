@@ -491,7 +491,6 @@ class TelephonySmsSync(
                 providerRead == null -> {
                     deletedIds.add(row.smsId)
                     affectedThreads.add(row.threadId)
-                    if (localOverride != null) clearedOverrides.add(row.smsId)
                 }
                 localOverride != null -> {
                     if (providerRead == localOverride) {
@@ -513,10 +512,19 @@ class TelephonySmsSync(
             clearLocalReadOverrides(clearedOverrides)
         }
 
-        if (deletedIds.isNotEmpty()) {
+        // Safety net: a transient provider failure (empty/partial cursor) must never wipe local data,
+        // including starred messages. Read-state updates above are still applied.
+        val skipDeletes = shouldSkipReconcileDeletes(
+            providerCount = providerStates.size,
+            roomCount = roomStates.size,
+            deleteCount = deletedIds.size
+        )
+        if (!skipDeletes && deletedIds.isNotEmpty()) {
             deletedIds.chunked(BATCH_SIZE).forEach { chunk ->
                 messageDao.deleteByIds(chunk)
             }
+            // Overrides for rows that no longer exist would otherwise leak in SharedPreferences.
+            clearLocalReadOverrides(deletedIds)
         }
 
         for (threadId in affectedThreads) {
@@ -549,6 +557,21 @@ class TelephonySmsSync(
     companion object {
         const val BATCH_SIZE = 500
         const val RECENT_OTP_WINDOW_MS = 24L * 60L * 60L * 1000L
+
+        /** Deletions above this count are only trusted when they are a minority of local rows. */
+        const val MAX_RECONCILE_DELETES = 500
+
+        /**
+         * Returns true when applying provider-side deletions to Room looks unsafe:
+         * the provider reported no messages at all while Room has some, or a very large
+         * share of local rows would be deleted in one pass.
+         */
+        fun shouldSkipReconcileDeletes(providerCount: Int, roomCount: Int, deleteCount: Int): Boolean {
+            if (deleteCount <= 0) return false
+            if (providerCount == 0 && roomCount > 0) return true
+            return deleteCount > MAX_RECONCILE_DELETES && deleteCount * 2 > roomCount
+        }
+
         private const val LOCAL_READ_OVERRIDES_PREFS = "local_read_overrides"
     }
 }

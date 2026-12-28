@@ -81,6 +81,24 @@ class SmsDeliverReceiver : BroadcastReceiver() {
 
                     val displayName = app.container.contactResolver.resolveDisplayName(address)
 
+                    // Notify BEFORE waiting on the sync lock. A long full sync holds dbMutex for its whole
+                    // import, and the notification (esp. OTPs) must never be lost to the receiver timeout.
+                    // The message is already in the system provider, so the ContentObserver-driven sync
+                    // will import it into Room if the write below is cut short.
+                    val prefs = app.container.prefsRepository.prefsFlow.first()
+                    val normalizedSender = DisplayFormatters.normalizeSenderKey(address)
+                    if (normalizedSender !in prefs.mutedSenders) {
+                        app.container.notifier.showIncomingSms(
+                            smsId = smsId,
+                            threadId = threadId,
+                            displayName = displayName,
+                            body = body,
+                            category = result.category,
+                            otpCode = result.otpCode,
+                            autoCopyOtp = prefs.otpAutoCopy
+                        )
+                    }
+
                     app.container.smsSync.dbMutex.withLock {
                         db.withTransaction {
                             val existingThread = db.threadDao().getById(threadId)
@@ -119,28 +137,17 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                         }
                     }
 
-                    runCatching {
-                        app.container.reminderRepository.processIncomingSms(
-                            smsId = smsId,
-                            threadId = threadId,
-                            rawAddress = address,
-                            body = body,
-                            timestamp = timestamp
-                        )
-                    }
-
-                    val prefs = app.container.prefsRepository.prefsFlow.first()
-                    val normalizedSender = DisplayFormatters.normalizeSenderKey(address)
-                    if (normalizedSender !in prefs.mutedSenders) {
-                        app.container.notifier.showIncomingSms(
-                            smsId = smsId,
-                            threadId = threadId,
-                            displayName = displayName,
-                            body = body,
-                            category = result.category,
-                            otpCode = result.otpCode,
-                            autoCopyOtp = prefs.otpAutoCopy
-                        )
+                    // Spam-categorized messages never create or cancel reminders.
+                    if (result.category != Category.SPAM) {
+                        runCatching {
+                            app.container.reminderRepository.processIncomingSms(
+                                smsId = smsId,
+                                threadId = threadId,
+                                rawAddress = address,
+                                body = body,
+                                timestamp = timestamp
+                            )
+                        }
                     }
                 }
             } finally {
