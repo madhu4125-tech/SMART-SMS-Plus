@@ -70,6 +70,9 @@ class AppContainer(context: Context) {
             threadDao = database.threadDao(),
             messageDao = database.messageDao(),
             smsSync = smsSync,
+            ruleDao = database.ruleDao(),
+            ruleEngine = ruleEngine,
+            contactResolver = contactResolver,
             applicationScope = applicationScope,
             notifier = notifier
         )
@@ -104,6 +107,9 @@ class SmartSmsApp : Application() {
         super.onCreate()
         container = AppContainer(this)
         container.notifier.ensureChannels()
+        if (container.smsBackupManager.jobState.value !is com.smartsmsplus.data.backup.SmsBackupJobState.Running) {
+            container.notifier.clearBackupNotification()
+        }
         container.applicationScope.launch {
             com.smartsmsplus.data.backup.SmsBackupManager.cleanupLeftoverTempFiles(cacheDir)
         }

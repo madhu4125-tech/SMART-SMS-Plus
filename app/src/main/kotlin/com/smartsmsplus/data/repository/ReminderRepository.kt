@@ -40,100 +40,129 @@ class ReminderRepository(
         val incomingSenderKey = DisplayFormatters.normalizeSenderKey(rawAddress)
         when (val parsed = parser.parse(rawAddress, body, timestamp)) {
             is ReminderParseResult.None -> false
-            is ReminderParseResult.Cancellation -> {
-                val refId = parsed.referenceId ?: return@withContext false
-                val matches = reminderDao.findActiveByReferenceId(refId)
-                    .filter { isSameOriginalSender(it, incomingSenderKey) }
-                matches.forEach { entity ->
-                    reminderDao.updateStatus(entity.id, ReminderStatus.CANCELLED.name)
-                    scheduler.cancel(entity.id)
-                }
-                matches.isNotEmpty()
-            }
-            is ReminderParseResult.Booking -> {
-                val existingForSms = reminderDao.getBySmsId(smsId)
-                if (existingForSms != null) return@withContext false
-
-                val draft = parsed.draft
-                val now = System.currentTimeMillis()
-                // Avoid creating reminders for bookings that ended long ago during syncs.
-                if (draft.eventTimeMillis < now - 2 * 60 * 60_000L) return@withContext false
-
-                val leadMinutes = draft.type.defaultLeadMinutes
-                val remindAt = ReminderLeadTime.computeRemindAt(draft.eventTimeMillis, leadMinutes)
-                val targetStatus = if (draft.hasAmbiguousDate || !draft.hasExplicitTime) {
-                    ReminderStatus.NEEDS_CONFIRMATION
-                } else {
-                    ReminderStatus.ACTIVE
-                }
-                val resolvedDetails = if (draft.hasExplicitTime) {
-                    ReminderTimeHints.stripDefaultTimeNote(draft.details)
-                } else {
-                    ReminderTimeHints.appendMissingTimeNote(draft.details)
-                }
-
-                // Deduplicate repeat confirmation SMS carrying the same PNR/booking ID.
-                val sameRefAndType = draft.referenceId?.let { ref ->
-                    reminderDao.findActiveByReferenceId(ref)
-                        .filter { it.type == draft.type.name }
-                }.orEmpty()
-                val existingByRef = sameRefAndType.firstOrNull {
-                    isSameOriginalSender(it, incomingSenderKey)
-                }
-                if (existingByRef == null) {
-                    val hasDeletedSourceMatch = sameRefAndType.any {
-                        it.smsId != null && messageDao.getById(it.smsId) == null
-                    }
-                    if (hasDeletedSourceMatch) return@withContext false
-                }
-
-                if (existingByRef != null) {
-                    val effectiveRemindAt = if (existingByRef.notifiedAt == null) remindAt else existingByRef.remindAtMillis
-                    reminderDao.updateFields(
-                        id = existingByRef.id,
-                        type = draft.type.name,
-                        status = targetStatus.name,
-                        title = draft.title,
-                        details = resolvedDetails,
-                        referenceId = draft.referenceId,
-                        location = draft.location,
-                        eventTimeMillis = draft.eventTimeMillis,
-                        remindAtMillis = effectiveRemindAt,
-                        leadMinutes = existingByRef.leadMinutes,
-                        notifiedAt = existingByRef.notifiedAt
-                    )
-                    if (targetStatus == ReminderStatus.ACTIVE && existingByRef.notifiedAt == null) {
-                        scheduler.schedule(existingByRef.id, effectiveRemindAt)
-                    } else if (targetStatus == ReminderStatus.NEEDS_CONFIRMATION) {
-                        scheduler.cancel(existingByRef.id)
-                    }
-                    true
-                } else {
-                    val newId = reminderDao.insert(
-                        ReminderEntity(
-                            smsId = smsId,
-                            threadId = threadId,
-                            type = draft.type.name,
-                            status = targetStatus.name,
-                            title = draft.title,
-                            details = resolvedDetails,
-                            referenceId = draft.referenceId,
-                            location = draft.location,
-                            eventTimeMillis = draft.eventTimeMillis,
-                            remindAtMillis = remindAt,
-                            leadMinutes = leadMinutes,
-                            isManual = false,
-                            createdAt = now,
-                            notifiedAt = null
-                        )
-                    )
-                    if (targetStatus == ReminderStatus.ACTIVE) {
-                        scheduler.schedule(newId, remindAt)
-                    }
-                    true
-                }
-            }
+            is ReminderParseResult.Cancellation -> handleCancellation(parsed, incomingSenderKey)
+            is ReminderParseResult.Booking -> handleBooking(
+                smsId = smsId,
+                threadId = threadId,
+                draft = parsed.draft,
+                incomingSenderKey = incomingSenderKey
+            )
         }
+    }
+
+    private suspend fun handleCancellation(
+        parsed: ReminderParseResult.Cancellation,
+        incomingSenderKey: String
+    ): Boolean {
+        val refId = parsed.referenceId ?: return false
+        val matches = reminderDao.findActiveByReferenceId(refId)
+            .filter { isSameOriginalSender(it, incomingSenderKey) }
+        matches.forEach { entity ->
+            reminderDao.updateStatus(entity.id, ReminderStatus.CANCELLED.name)
+            scheduler.cancel(entity.id)
+        }
+        return matches.isNotEmpty()
+    }
+
+    private suspend fun handleBooking(
+        smsId: Long,
+        threadId: Long,
+        draft: com.smartsmsplus.domain.model.ParsedReminderDraft,
+        incomingSenderKey: String
+    ): Boolean {
+        if (reminderDao.getBySmsId(smsId) != null) return false
+
+        val now = System.currentTimeMillis()
+        // Avoid creating reminders for bookings that ended long ago during syncs.
+        if (draft.eventTimeMillis < now - 2 * 60 * 60_000L) return false
+
+        val leadMinutes = draft.type.defaultLeadMinutes
+        val remindAt = ReminderLeadTime.computeRemindAt(draft.eventTimeMillis, leadMinutes)
+        val targetStatus = if (draft.hasAmbiguousDate || !draft.hasExplicitTime) {
+            ReminderStatus.NEEDS_CONFIRMATION
+        } else {
+            ReminderStatus.ACTIVE
+        }
+        val resolvedDetails = if (draft.hasExplicitTime) {
+            ReminderTimeHints.stripDefaultTimeNote(draft.details)
+        } else {
+            ReminderTimeHints.appendMissingTimeNote(draft.details)
+        }
+
+        // Deduplicate/update repeat confirmation SMS carrying the same PNR/booking ID from the same sender.
+        val sameRefAndType = draft.referenceId?.let { ref ->
+            reminderDao.findActiveByReferenceId(ref).filter { it.type == draft.type.name }
+        }.orEmpty()
+        val existingByRef = sameRefAndType.firstOrNull { isSameOriginalSender(it, incomingSenderKey) }
+
+        if (existingByRef != null) {
+            return updateExistingBooking(existingByRef, draft, targetStatus, resolvedDetails, remindAt)
+        }
+
+        // Never let a different/unverified sender duplicate or overwrite an active reminder with the same ref & type.
+        if (sameRefAndType.isNotEmpty()) return false
+
+        val newId = reminderDao.insert(
+            ReminderEntity(
+                smsId = smsId,
+                threadId = threadId,
+                type = draft.type.name,
+                status = targetStatus.name,
+                title = draft.title,
+                details = resolvedDetails,
+                referenceId = draft.referenceId,
+                location = draft.location,
+                eventTimeMillis = draft.eventTimeMillis,
+                remindAtMillis = remindAt,
+                leadMinutes = leadMinutes,
+                isManual = false,
+                createdAt = now,
+                notifiedAt = null,
+                normalizedSender = incomingSenderKey
+            )
+        )
+        if (targetStatus == ReminderStatus.ACTIVE) {
+            scheduler.schedule(newId, remindAt)
+        }
+        return true
+    }
+
+    private suspend fun updateExistingBooking(
+        existing: ReminderEntity,
+        draft: com.smartsmsplus.domain.model.ParsedReminderDraft,
+        targetStatus: ReminderStatus,
+        resolvedDetails: String,
+        remindAt: Long
+    ): Boolean {
+        val effectiveRemindAt = if (existing.notifiedAt == null) remindAt else existing.remindAtMillis
+        val hasChanges = existing.status != targetStatus.name ||
+            existing.title != draft.title ||
+            existing.details != resolvedDetails ||
+            existing.referenceId != draft.referenceId ||
+            existing.location != draft.location ||
+            existing.eventTimeMillis != draft.eventTimeMillis ||
+            existing.remindAtMillis != effectiveRemindAt
+        if (!hasChanges) return false
+
+        reminderDao.updateFields(
+            id = existing.id,
+            type = draft.type.name,
+            status = targetStatus.name,
+            title = draft.title,
+            details = resolvedDetails,
+            referenceId = draft.referenceId,
+            location = draft.location,
+            eventTimeMillis = draft.eventTimeMillis,
+            remindAtMillis = effectiveRemindAt,
+            leadMinutes = existing.leadMinutes,
+            notifiedAt = existing.notifiedAt
+        )
+        if (targetStatus == ReminderStatus.ACTIVE && existing.notifiedAt == null) {
+            scheduler.schedule(existing.id, effectiveRemindAt)
+        } else if (targetStatus == ReminderStatus.NEEDS_CONFIRMATION) {
+            scheduler.cancel(existing.id)
+        }
+        return true
     }
 
     /**
@@ -246,6 +275,9 @@ class ReminderRepository(
         entity: ReminderEntity,
         incomingSenderKey: String
     ): Boolean {
+        if (!entity.normalizedSender.isNullOrBlank()) {
+            return entity.normalizedSender == incomingSenderKey
+        }
         val originalSmsId = entity.smsId ?: return false
         val originalMessage = messageDao.getById(originalSmsId) ?: return false
         return DisplayFormatters.normalizeSenderKey(originalMessage.address) == incomingSenderKey

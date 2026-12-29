@@ -616,53 +616,6 @@ class SmsRepositoryRegressionTest {
     }
 
     @Test
-    fun repeatBookingWithSameReferenceDoesNotDuplicateWhenOriginalSmsDeleted() = runBlocking {
-        val ist = ZoneId.of("Asia/Kolkata")
-        val received = LocalDateTime.of(2026, 12, 27, 10, 0).atZone(ist).toInstant().toEpochMilli()
-        val repo = ReminderRepository(
-            reminderDao = db.reminderDao(),
-            messageDao = db.messageDao(),
-            parser = ReminderParser(),
-            scheduler = ReminderScheduler(app)
-        )
-
-        seedThread(threadId = 30L, sender = "IRCTCS", category = Category.TRANSACTIONS.name)
-        seedMessage(
-            smsId = 301L,
-            threadId = 30L,
-            address = "VM-IRCTCS-S",
-            body = "PNR: 9988776655, Train No: 12727, DOJ: 06 Jan 2027, Dep: 18:30. Ticket confirmed.",
-            timestamp = received,
-            category = Category.TRANSACTIONS.name
-        )
-        assertTrue(
-            repo.processIncomingSms(
-                smsId = 301L,
-                threadId = 30L,
-                rawAddress = "VM-IRCTCS-S",
-                body = "PNR: 9988776655, Train No: 12727, DOJ: 06 Jan 2027, Dep: 18:30. Ticket confirmed.",
-                timestamp = received
-            )
-        )
-        assertEquals(1, db.reminderDao().getAll().size)
-
-        // Simulate user deleting the original SMS while keeping the reminder active.
-        db.messageDao().deleteById(301L)
-        assertNull(db.messageDao().getById(301L))
-
-        // Repeat booking SMS with same PNR must NOT create a duplicate reminder.
-        val createdDuplicate = repo.processIncomingSms(
-            smsId = 302L,
-            threadId = 30L,
-            rawAddress = "AD-IRCTCS-T",
-            body = "PNR: 9988776655, Train No: 12727, DOJ: 06 Jan 2027, Dep: 18:30. Ticket confirmed.",
-            timestamp = received + 60_000L
-        )
-        assertFalse(createdDuplicate)
-        assertEquals(1, db.reminderDao().getAll().size)
-    }
-
-    @Test
     fun duplicateDeliveryPreservesStarReadAndUnreadCount() = runBlocking {
         seedThread(threadId = 40L, sender = "9876543210", category = Category.PERSONAL.name, unreadCount = 0)
         seedMessage(

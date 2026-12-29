@@ -183,19 +183,23 @@ class SmsBackupCodecTest {
                 maxEncryptedBytes = (encrypted.size - 1).toLong()
             )
             assertTrue(res.isFailure)
-            assertTrue(res.exceptionOrNull()?.message?.contains("too large") == true)
+            assertEquals("Backup file is too large (max 50 MB).", res.exceptionOrNull()?.message)
             assertFalse(tempFile.exists())
         } finally {
             tempFile.delete()
         }
 
+        assertEquals(50, SmsBackupCodec.MAX_BACKUP_MB)
+        assertEquals(50L * 1024L * 1024L, SmsBackupCodec.MAX_ENCRYPTED_BYTES)
         assertTrue(runCatching { SmsBackupCodec.validateBackupFileSize(SmsBackupCodec.MAX_ENCRYPTED_BYTES) }.isSuccess)
-        assertTrue(runCatching { SmsBackupCodec.validateBackupFileSize(SmsBackupCodec.MAX_ENCRYPTED_BYTES + 1L) }.isFailure)
+        val over = runCatching { SmsBackupCodec.validateBackupFileSize(SmsBackupCodec.MAX_ENCRYPTED_BYTES + 1L) }
+        assertTrue(over.isFailure)
+        assertEquals("Backup file is too large (max 50 MB).", over.exceptionOrNull()?.message)
     }
 
     @Test
     fun stopsCleanlyAndReportsCapWhenRecordLimitReached() {
-        val records = (1..4).map { idx ->
+        val records = (4 downTo 1).map { idx ->
             SmsBackupRecord("9876543210", "Msg $idx", 1_000L + idx, 1, true, true, -1)
         }
         val out = ByteArrayOutputStream()
@@ -221,7 +225,7 @@ class SmsBackupCodecTest {
             assertEquals(2, decodedPreview.totalCount)
             val decoded = mutableListOf<SmsBackupRecord>()
             SmsBackupCodec.readVerifiedRecords(tempFile) { decoded.add(it) }
-            assertEquals(listOf("Msg 1", "Msg 2"), decoded.map { it.body })
+            assertEquals(listOf("Msg 4", "Msg 3"), decoded.map { it.body })
         } finally {
             tempFile.delete()
         }

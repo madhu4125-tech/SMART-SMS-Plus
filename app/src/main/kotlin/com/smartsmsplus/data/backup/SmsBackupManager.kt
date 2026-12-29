@@ -9,8 +9,13 @@ import android.net.Uri
 import android.provider.Telephony
 import androidx.core.content.ContextCompat
 import com.smartsmsplus.data.db.MessageDao
+import com.smartsmsplus.data.db.RuleDao
 import com.smartsmsplus.data.db.ThreadDao
+import com.smartsmsplus.data.telephony.ContactResolver
 import com.smartsmsplus.data.telephony.TelephonySmsSync
+import com.smartsmsplus.domain.categorizer.BlockedKeywordRule
+import com.smartsmsplus.domain.categorizer.RuleEngine
+import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.DisplayFormatters
 import com.smartsmsplus.sms.DefaultSmsHelper
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +55,9 @@ class SmsBackupManager(
     private val threadDao: ThreadDao,
     private val messageDao: MessageDao,
     private val smsSync: TelephonySmsSync,
+    private val ruleDao: RuleDao? = null,
+    private val ruleEngine: RuleEngine? = null,
+    private val contactResolver: ContactResolver? = null,
     applicationScope: kotlinx.coroutines.CoroutineScope? = null,
     notifier: com.smartsmsplus.notification.SmsNotifier? = null,
     private val isDefaultSmsApp: () -> Boolean = { DefaultSmsHelper.isDefaultSmsApp(context) },
@@ -107,9 +115,21 @@ class SmsBackupManager(
             // Ensure every provider SMS has a current Room category so OTP/Promotions/Spam are excluded.
             smsSync.syncInbox(forceFull = false)
             var metaById = messageDao.getBackupMetaRows().associateBy { it.smsId }
-            if (hasUnsyncedProviderRows(metaById)) {
+            var stillHasUnsynced = hasUnsyncedProviderRows(metaById)
+            if (stillHasUnsynced) {
                 smsSync.syncInbox(forceFull = false)
                 metaById = messageDao.getBackupMetaRows().associateBy { it.smsId }
+                stillHasUnsynced = hasUnsyncedProviderRows(metaById)
+            }
+            val fallbackOverrides = if (stillHasUnsynced && ruleDao != null) {
+                ruleDao.getAllSenderRules().associate { it.normalizedSender to Category.fromStored(it.category) }
+            } else {
+                emptyMap()
+            }
+            val fallbackBlocked = if (stillHasUnsynced && ruleDao != null) {
+                ruleDao.getAllBlockedKeywords().map { BlockedKeywordRule(it.keyword, it.isRegex) }
+            } else {
+                emptyList()
             }
             val pinnedSenders = threadDao.getPinnedNormalizedSenders().toHashSet()
             var skippedExcluded = 0
@@ -130,7 +150,7 @@ class SmsBackupManager(
                 projection,
                 null,
                 null,
-                "${Telephony.Sms.DATE} ASC"
+                EXPORT_SORT_ORDER
             ) ?: error("Could not read messages from Android SMS provider.")
 
             var preview: SmsBackupPreview? = null
@@ -144,7 +164,21 @@ class SmsBackupManager(
                         seen++
                         val smsId = c.getLong(cols.idIdx)
                         val meta = metaById[smsId]
-                        when (classifyExportRow(meta?.category)) {
+                        val address = c.getString(cols.addrIdx).orEmpty()
+                        val body = c.getString(cols.bodyIdx).orEmpty()
+                        val fallbackCategory = if (meta == null && ruleEngine != null) {
+                            val isSaved = contactResolver?.isSavedContact(address) == true
+                            ruleEngine.categorize(
+                                rawAddress = address,
+                                body = body,
+                                isSavedContact = isSaved,
+                                manualOverrides = fallbackOverrides,
+                                blockedKeywords = fallbackBlocked
+                            ).category.name
+                        } else {
+                            null
+                        }
+                        when (classifyExportRow(meta?.category, fallbackCategory)) {
                             ExportRowDisposition.EXCLUDE_CATEGORY -> {
                                 skippedExcluded++
                                 onProgress(SmsBackupProgress(seen, total))
@@ -153,12 +187,11 @@ class SmsBackupManager(
                             ExportRowDisposition.INCLUDE_UNSYNCED -> unsyncedIncluded++
                             ExportRowDisposition.INCLUDE -> Unit
                         }
-                        val address = c.getString(cols.addrIdx).orEmpty()
                         val normalizedSender = DisplayFormatters.normalizeSenderKey(address)
                         yield(
                             SmsBackupRecord(
                                 address = address,
-                                body = c.getString(cols.bodyIdx).orEmpty(),
+                                body = body,
                                 date = c.getLong(cols.dateIdx),
                                 type = c.getInt(cols.typeIdx),
                                 read = c.getInt(cols.readIdx) == 1,
@@ -416,15 +449,22 @@ class SmsBackupManager(
 
     companion object {
         private const val BATCH_SIZE = 200
+        internal const val EXPORT_SORT_ORDER = "${Telephony.Sms.DATE} DESC, ${Telephony.Sms._ID} DESC"
         internal const val EXPORT_TEMP_PREFIX = "sms_export_"
         internal const val EXPORT_TEMP_SUFFIX = ".smssms"
         internal const val RESTORE_TEMP_PREFIX = "sms_restore_"
         internal const val RESTORE_TEMP_SUFFIX = ".ndjson"
 
-        internal fun classifyExportRow(category: String?): ExportRowDisposition = when {
-            category == null -> ExportRowDisposition.INCLUDE_UNSYNCED
-            !SmsBackupCodec.shouldIncludeCategory(category) -> ExportRowDisposition.EXCLUDE_CATEGORY
-            else -> ExportRowDisposition.INCLUDE
+        internal fun classifyExportRow(
+            roomCategory: String?,
+            fallbackCategory: String? = null
+        ): ExportRowDisposition = when {
+            roomCategory != null && !SmsBackupCodec.shouldIncludeCategory(roomCategory) ->
+                ExportRowDisposition.EXCLUDE_CATEGORY
+            roomCategory != null -> ExportRowDisposition.INCLUDE
+            fallbackCategory != null && !SmsBackupCodec.shouldIncludeCategory(fallbackCategory) ->
+                ExportRowDisposition.EXCLUDE_CATEGORY
+            else -> ExportRowDisposition.INCLUDE_UNSYNCED
         }
 
         internal fun formatExportMessage(summary: SmsBackupExportSummary): String = buildString {
@@ -435,7 +475,7 @@ class SmsBackupManager(
                 append(" Included ${summary.unsyncedIncludedCount} not-yet-synced SMS.")
             }
             if (summary.hitRecordCap) {
-                append(" Reached the ${SmsBackupCodec.MAX_SMS_RECORDS}-message cap.")
+                append(" Reached the ${SmsBackupCodec.MAX_SMS_RECORDS}-message cap — kept newest messages.")
             }
         }
 
