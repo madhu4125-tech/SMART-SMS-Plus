@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.text.format.DateFormat
 import android.util.Patterns
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,6 +37,8 @@ import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DoneAll
@@ -44,6 +47,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
@@ -87,6 +91,7 @@ import androidx.compose.material.icons.outlined.Event
 import com.smartsmsplus.domain.categorizer.RuleEngine
 import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.DeliveryStatus
+import com.smartsmsplus.domain.model.DisplayFormatters
 import com.smartsmsplus.domain.model.SimInfo
 import com.smartsmsplus.domain.model.SmsDirection
 import com.smartsmsplus.domain.model.SmsMessage
@@ -111,7 +116,12 @@ fun ConversationScreen(
     onTogglePin: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleStar: (SmsMessage) -> Unit,
+    onToggleSelectMessage: (Long) -> Unit,
+    onSelectAllMessages: () -> Unit,
+    onClearSelection: () -> Unit,
+    onStarSelected: (Boolean) -> Unit,
     onDeleteMessage: (SmsMessage) -> Unit,
+    onDeleteSelected: () -> Unit,
     onRetryMessage: (SmsMessage) -> Unit,
     onMoveSenderTo: (Category, Boolean) -> Unit,
     onBuildReminderDraft: (SmsMessage) -> ReminderDraftInput,
@@ -126,6 +136,7 @@ fun ConversationScreen(
     var activeMessageActions by remember { mutableStateOf<SmsMessage?>(null) }
     var partialCopyMessage by remember { mutableStateOf<SmsMessage?>(null) }
     var deleteConfirmMessage by remember { mutableStateOf<SmsMessage?>(null) }
+    var showDeleteSelectedDialog by remember { mutableStateOf(false) }
     var reminderDraft by remember { mutableStateOf<ReminderDraftInput?>(null) }
     var didHandleFocus by remember(focusSmsId) { mutableStateOf(false) }
     var highlightedSmsId by remember(focusSmsId) { mutableStateOf(-1L) }
@@ -133,9 +144,17 @@ fun ConversationScreen(
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
     val clipboardManager = LocalClipboardManager.current
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val thread = state.thread
+    val inSelectionMode = state.selectedMessageIds.isNotEmpty()
+    val selectedMessages = remember(state.messages, state.selectedMessageIds) {
+        state.messages.filter { it.smsId in state.selectedMessageIds }
+    }
+    val allSelectedStarred = selectedMessages.isNotEmpty() && selectedMessages.all { it.isStarred }
+
+    BackHandler(enabled = inSelectionMode) {
+        onClearSelection()
+    }
 
     LaunchedEffect(toastFlow) {
         toastFlow.collect { msg ->
@@ -165,135 +184,41 @@ fun ConversationScreen(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                ),
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        MonogramAvatar(
-                            displayName = thread?.displayName ?: "SMS",
-                            category = thread?.category ?: Category.PERSONAL,
-                            size = 36.dp
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = thread?.displayName ?: "Conversation",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                if (state.isMuted) {
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Icon(
-                                        imageVector = Icons.Outlined.NotificationsOff,
-                                        contentDescription = "Muted",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                            if (thread != null) {
-                                Text(
-                                    text = "${thread.category.displayName} · Raw ID: ${thread.rawAddress}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                },
-                actions = {
-                    if (thread != null && RuleEngine.looksNumericAddress(thread.rawAddress)) {
-                        IconButton(
-                            onClick = {
-                                val dialable = thread.rawAddress.trim().filter { it.isDigit() || it == '+' }
-                                val dialIntent = Intent(
-                                    Intent.ACTION_DIAL,
-                                    Uri.parse("tel:${Uri.encode(dialable, "+")}")
-                                )
-                                runCatching { context.startActivity(dialIntent) }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Call,
-                                contentDescription = "Call",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            if (inSelectionMode) {
+                MessageSelectionTopBar(
+                    selectedCount = selectedMessages.size,
+                    allSelected = selectedMessages.size == state.messages.size && state.messages.isNotEmpty(),
+                    allSelectedStarred = allSelectedStarred,
+                    onClearSelection = onClearSelection,
+                    onSelectAll = onSelectAllMessages,
+                    onCopy = {
+                        val combined = selectedMessages.joinToString("\n\n") { it.body }
+                        clipboardManager.setText(AnnotatedString(combined))
+                        val label = if (selectedMessages.size == 1) "message" else "messages"
+                        onClearSelection()
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                "Copied ${selectedMessages.size} $label",
+                                duration = SnackbarDuration.Short
                             )
                         }
-                    }
-                    IconButton(onClick = onTogglePin) {
-                        Icon(
-                            imageVector = Icons.Outlined.PushPin,
-                            contentDescription = "Pin conversation",
-                            tint = if (thread?.isPinned == true) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-                    Box {
-                        IconButton(onClick = { showOverflowMenu = true }) {
-                            Icon(Icons.Outlined.MoreVert, contentDescription = "More options")
-                        }
-                        DropdownMenu(
-                            expanded = showOverflowMenu,
-                            onDismissRequest = { showOverflowMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(if (state.isMuted) "Unmute notifications" else "Mute notifications")
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = if (state.isMuted) {
-                                            Icons.Outlined.NotificationsActive
-                                        } else {
-                                            Icons.Outlined.NotificationsOff
-                                        },
-                                        contentDescription = null
-                                    )
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    onToggleMute()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Move to…") },
-                                leadingIcon = {
-                                    Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null)
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    showMoveDialog = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Why did this land here?") },
-                                leadingIcon = {
-                                    Icon(Icons.AutoMirrored.Outlined.HelpOutline, contentDescription = null)
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    showWhyDialog = true
-                                }
-                            )
-                        }
-                    }
-                }
-            )
+                    },
+                    onToggleStar = { onStarSelected(!allSelectedStarred) },
+                    onDelete = { showDeleteSelectedDialog = true }
+                )
+            } else {
+                ConversationTopBar(
+                    thread = thread,
+                    isMuted = state.isMuted,
+                    showOverflowMenu = showOverflowMenu,
+                    onSetOverflowMenu = { showOverflowMenu = it },
+                    onBack = onBack,
+                    onTogglePin = onTogglePin,
+                    onToggleMute = onToggleMute,
+                    onShowMoveDialog = { showMoveDialog = true },
+                    onShowWhyDialog = { showWhyDialog = true }
+                )
+            }
         }
     ) { innerPadding ->
         Column(
@@ -311,76 +236,87 @@ fun ConversationScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(state.messages, key = { it.smsId }) { message ->
+                    val isSelected = message.smsId in state.selectedMessageIds
                     MessageBubble(
                         message = message,
                         sims = state.activeSims,
                         isHighlighted = message.smsId == highlightedSmsId,
+                        inSelectionMode = inSelectionMode,
+                        isSelected = isSelected,
+                        onClick = {
+                            if (inSelectionMode) {
+                                onToggleSelectMessage(message.smsId)
+                            }
+                        },
                         onCopyOtp = { code ->
-                            clipboardManager.setText(AnnotatedString(code))
-                            scope.launch {
-                                snackbarHostState.showSnackbar("Copied OTP $code", duration = SnackbarDuration.Short)
+                            if (inSelectionMode) {
+                                onToggleSelectMessage(message.smsId)
+                            } else {
+                                clipboardManager.setText(AnnotatedString(code))
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Copied OTP $code", duration = SnackbarDuration.Short)
+                                }
                             }
                         },
                         onRetry = { onRetryMessage(message) },
-                        onLongClick = { activeMessageActions = message }
+                        onLongClick = {
+                            if (inSelectionMode) {
+                                onToggleSelectMessage(message.smsId)
+                            } else {
+                                activeMessageActions = message
+                            }
+                        }
                     )
                 }
             }
 
-            ComposerBar(
-                draft = draft,
-                activeSims = state.activeSims,
-                selectedSubId = state.selectedSubId,
-                onDraftChange = { draft = it },
-                onCycleSim = onCycleSim,
-                onSend = {
-                    onSend(draft)
-                    draft = ""
-                }
-            )
+            if (!inSelectionMode) {
+                ComposerBar(
+                    draft = draft,
+                    activeSims = state.activeSims,
+                    selectedSubId = state.selectedSubId,
+                    onDraftChange = { draft = it },
+                    onCycleSim = onCycleSim,
+                    onSend = {
+                        onSend(draft)
+                        draft = ""
+                    }
+                )
+            }
         }
     }
 
     // Long-press action dialog for a message bubble
     activeMessageActions?.let { msg ->
-        AlertDialog(
-            onDismissRequest = { activeMessageActions = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            title = { Text("Message actions") },
-            text = {
-                Column {
-                    ActionRow(Icons.Outlined.SelectAll, "Select text (copy part)") {
-                        activeMessageActions = null
-                        partialCopyMessage = msg
-                    }
-                    ActionRow(Icons.Outlined.ContentCopy, "Copy all") {
-                        clipboardManager.setText(AnnotatedString(msg.body))
-                        activeMessageActions = null
-                        scope.launch {
-                            snackbarHostState.showSnackbar("Copied message", duration = SnackbarDuration.Short)
-                        }
-                    }
-                    ActionRow(
-                        if (msg.isStarred) Icons.Outlined.Star else Icons.Outlined.StarOutline,
-                        if (msg.isStarred) "Unstar" else "Star"
-                    ) {
-                        onToggleStar(msg)
-                        activeMessageActions = null
-                    }
-                    ActionRow(Icons.Outlined.Event, "Add reminder") {
-                        activeMessageActions = null
-                        reminderDraft = onBuildReminderDraft(msg)
-                    }
-                    ActionRow(Icons.Outlined.DeleteOutline, "Delete permanently") {
-                        activeMessageActions = null
-                        deleteConfirmMessage = msg
-                    }
+        MessageActionsDialog(
+            message = msg,
+            onDismiss = { activeMessageActions = null },
+            onSelectMessages = {
+                activeMessageActions = null
+                onToggleSelectMessage(msg.smsId)
+            },
+            onSelectText = {
+                activeMessageActions = null
+                partialCopyMessage = msg
+            },
+            onCopyAll = {
+                clipboardManager.setText(AnnotatedString(msg.body))
+                activeMessageActions = null
+                scope.launch {
+                    snackbarHostState.showSnackbar("Copied message", duration = SnackbarDuration.Short)
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { activeMessageActions = null }) {
-                    Text("Close")
-                }
+            onToggleStar = {
+                onToggleStar(msg)
+                activeMessageActions = null
+            },
+            onAddReminder = {
+                activeMessageActions = null
+                reminderDraft = onBuildReminderDraft(msg)
+            },
+            onDelete = {
+                activeMessageActions = null
+                deleteConfirmMessage = msg
             }
         )
     }
@@ -445,6 +381,17 @@ fun ConversationScreen(
         )
     }
 
+    if (showDeleteSelectedDialog && selectedMessages.isNotEmpty()) {
+        DeleteSelectedMessagesDialog(
+            count = selectedMessages.size,
+            onDismiss = { showDeleteSelectedDialog = false },
+            onConfirm = {
+                showDeleteSelectedDialog = false
+                onDeleteSelected()
+            }
+        )
+    }
+
     if (showMoveDialog && thread != null) {
         MoveToCategoryDialog(
             title = "Move ${thread.displayName} to…",
@@ -458,33 +405,10 @@ fun ConversationScreen(
     }
 
     if (showWhyDialog) {
-        val latestIncoming = state.messages.lastOrNull { it.direction == SmsDirection.INCOMING }
-        val reason = latestIncoming?.matchReason ?: "No incoming messages yet"
-        AlertDialog(
-            onDismissRequest = { showWhyDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            title = { Text("Why did this land here?") },
-            text = {
-                Column {
-                    Text(
-                        text = reason,
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                    if (thread != null) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Normalized sender key: ${thread.normalizedSender}\nRaw ID: ${thread.rawAddress}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showWhyDialog = false }) {
-                    Text("Got it")
-                }
-            }
+        WhyMessageDialog(
+            messages = state.messages,
+            thread = thread,
+            onDismiss = { showWhyDialog = false }
         )
     }
 
@@ -499,6 +423,309 @@ fun ConversationScreen(
             }
         )
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ConversationTopBar(
+    thread: com.smartsmsplus.domain.model.ThreadSummary?,
+    isMuted: Boolean,
+    showOverflowMenu: Boolean,
+    onSetOverflowMenu: (Boolean) -> Unit,
+    onBack: () -> Unit,
+    onTogglePin: () -> Unit,
+    onToggleMute: () -> Unit,
+    onShowMoveDialog: () -> Unit,
+    onShowWhyDialog: () -> Unit
+) {
+    val context = LocalContext.current
+    TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background
+        ),
+        navigationIcon = {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+            }
+        },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MonogramAvatar(
+                    displayName = thread?.displayName ?: "SMS",
+                    category = thread?.category ?: Category.PERSONAL,
+                    size = 36.dp
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = thread?.displayName ?: "Conversation",
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isMuted) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Outlined.NotificationsOff,
+                                contentDescription = "Muted",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    if (thread != null) {
+                        Text(
+                            text = "${thread.category.displayName} · Raw ID: ${thread.rawAddress}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        },
+        actions = {
+            if (thread != null && RuleEngine.looksNumericAddress(thread.rawAddress)) {
+                IconButton(
+                    onClick = {
+                        val dialable = thread.rawAddress.trim().filter { it.isDigit() || it == '+' }
+                        val dialIntent = Intent(
+                            Intent.ACTION_DIAL,
+                            Uri.parse("tel:${Uri.encode(dialable, "+")}")
+                        )
+                        runCatching { context.startActivity(dialIntent) }
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Call,
+                        contentDescription = "Call",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            IconButton(onClick = onTogglePin) {
+                Icon(
+                    imageVector = Icons.Outlined.PushPin,
+                    contentDescription = "Pin conversation",
+                    tint = if (thread?.isPinned == true) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+            Box {
+                IconButton(onClick = { onSetOverflowMenu(true) }) {
+                    Icon(Icons.Outlined.MoreVert, contentDescription = "More options")
+                }
+                DropdownMenu(
+                    expanded = showOverflowMenu,
+                    onDismissRequest = { onSetOverflowMenu(false) }
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(if (isMuted) "Unmute notifications" else "Mute notifications")
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isMuted) {
+                                    Icons.Outlined.NotificationsActive
+                                } else {
+                                    Icons.Outlined.NotificationsOff
+                                },
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            onSetOverflowMenu(false)
+                            onToggleMute()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Move to…") },
+                        leadingIcon = {
+                            Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null)
+                        },
+                        onClick = {
+                            onSetOverflowMenu(false)
+                            onShowMoveDialog()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Why did this land here?") },
+                        leadingIcon = {
+                            Icon(Icons.AutoMirrored.Outlined.HelpOutline, contentDescription = null)
+                        },
+                        onClick = {
+                            onSetOverflowMenu(false)
+                            onShowWhyDialog()
+                        }
+                    )
+                }
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MessageSelectionTopBar(
+    selectedCount: Int,
+    allSelected: Boolean,
+    allSelectedStarred: Boolean,
+    onClearSelection: () -> Unit,
+    onSelectAll: () -> Unit,
+    onCopy: () -> Unit,
+    onToggleStar: () -> Unit,
+    onDelete: () -> Unit
+) {
+    TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
+        ),
+        navigationIcon = {
+            IconButton(onClick = onClearSelection) {
+                Icon(Icons.Outlined.Close, contentDescription = "Cancel selection")
+            }
+        },
+        title = {
+            Text(
+                text = "$selectedCount selected",
+                style = MaterialTheme.typography.titleMedium
+            )
+        },
+        actions = {
+            if (!allSelected) {
+                IconButton(onClick = onSelectAll) {
+                    Icon(
+                        imageVector = Icons.Outlined.SelectAll,
+                        contentDescription = "Select all"
+                    )
+                }
+            }
+            IconButton(onClick = onCopy) {
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = "Copy selected"
+                )
+            }
+            IconButton(onClick = onToggleStar) {
+                Icon(
+                    imageVector = if (allSelectedStarred) Icons.Outlined.Star else Icons.Outlined.StarOutline,
+                    contentDescription = if (allSelectedStarred) "Unstar selected" else "Star selected",
+                    tint = if (allSelectedStarred) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                )
+            }
+            IconButton(onClick = onDelete) {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = "Delete selected",
+                    tint = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    )
+}
+
+@Composable
+private fun DeleteSelectedMessagesDialog(
+    count: Int,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val noun = if (count == 1) "message" else "messages"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = { Text("Delete $count $noun?") },
+        text = { Text("This permanently deletes the selected $noun from your SMS inbox.") },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text("Delete", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun WhyMessageDialog(
+    messages: List<SmsMessage>,
+    thread: com.smartsmsplus.domain.model.ThreadSummary?,
+    onDismiss: () -> Unit
+) {
+    val latestIncoming = messages.lastOrNull { it.direction == SmsDirection.INCOMING }
+    val reason = latestIncoming?.matchReason ?: "No incoming messages yet"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = { Text("Why did this land here?") },
+        text = {
+            Column {
+                Text(
+                    text = reason,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                if (thread != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Normalized sender key: ${thread.normalizedSender}\nRaw ID: ${thread.rawAddress}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Got it")
+            }
+        }
+    )
+}
+
+@Composable
+private fun MessageActionsDialog(
+    message: SmsMessage,
+    onDismiss: () -> Unit,
+    onSelectMessages: () -> Unit,
+    onSelectText: () -> Unit,
+    onCopyAll: () -> Unit,
+    onToggleStar: () -> Unit,
+    onAddReminder: () -> Unit,
+    onDelete: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = { Text("Message actions") },
+        text = {
+            Column {
+                ActionRow(Icons.Outlined.CheckCircle, "Select messages", onSelectMessages)
+                ActionRow(Icons.Outlined.SelectAll, "Select text (copy part)", onSelectText)
+                ActionRow(Icons.Outlined.ContentCopy, "Copy all", onCopyAll)
+                ActionRow(
+                    if (message.isStarred) Icons.Outlined.Star else Icons.Outlined.StarOutline,
+                    if (message.isStarred) "Unstar" else "Star",
+                    onToggleStar
+                )
+                ActionRow(Icons.Outlined.Event, "Add reminder", onAddReminder)
+                ActionRow(Icons.Outlined.DeleteOutline, "Delete permanently", onDelete)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
 }
 
 @Composable
@@ -526,6 +753,9 @@ private fun MessageBubble(
     message: SmsMessage,
     sims: List<SimInfo>,
     isHighlighted: Boolean,
+    inSelectionMode: Boolean,
+    isSelected: Boolean,
+    onClick: () -> Unit,
     onCopyOtp: (String) -> Unit,
     onRetry: () -> Unit,
     onLongClick: () -> Unit
@@ -533,7 +763,8 @@ private fun MessageBubble(
     val isOutgoing = message.direction == SmsDirection.OUTGOING
     val extras = LocalExtraColors.current
     val context = LocalContext.current
-    val timeText = DateFormat.getTimeFormat(context).format(Date(message.timestamp))
+    val dateText = DisplayFormatters.formatSmsDate(message.timestamp)
+    val timeText = "$dateText · ${DateFormat.getTimeFormat(context).format(Date(message.timestamp))}"
     val simLabel = if (sims.size > 1 && message.subId > 0) {
         sims.firstOrNull { it.subId == message.subId }?.displayLabel
     } else {
@@ -549,38 +780,72 @@ private fun MessageBubble(
     val linkColor = MaterialTheme.colorScheme.primary
     val annotatedBody = remember(message.body, linkColor) {
         buildLinkifiedText(message.body, linkColor) { target ->
-            runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+            if (inSelectionMode) {
+                onClick()
+            } else {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                }
             }
         }
     }
 
-    val borderModifier = if (isHighlighted) {
+    val borderModifier = if (isHighlighted || isSelected) {
         Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, bubbleShape)
     } else {
         Modifier
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start
+    val rowModifier = if (isSelected) {
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+    }
+
+    Row(
+        modifier = rowModifier
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .padding(vertical = if (inSelectionMode) 4.dp else 0.dp, horizontal = if (inSelectionMode) 4.dp else 0.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
+        if (inSelectionMode) {
+            Icon(
+                imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                contentDescription = if (isSelected) "Selected" else "Not selected",
+                tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+        }
+
         Column(
-            modifier = Modifier
-                .widthIn(max = 304.dp)
-                .clip(bubbleShape)
-                .then(borderModifier)
-                .background(if (isOutgoing) extras.bubbleOut else extras.bubbleIn)
-                .combinedClickable(
-                    onClick = {},
-                    onLongClick = onLongClick
-                )
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+            modifier = Modifier.weight(1f),
+            horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start
         ) {
-            Text(
-                text = annotatedBody,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 304.dp)
+                    .clip(bubbleShape)
+                    .then(borderModifier)
+                    .background(if (isOutgoing) extras.bubbleOut else extras.bubbleIn)
+                    .combinedClickable(
+                        onClick = onClick,
+                        onLongClick = onLongClick
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = annotatedBody,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface
             )
             if (!isOutgoing && !message.otpCode.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(10.dp))
@@ -591,38 +856,13 @@ private fun MessageBubble(
             }
         }
         Spacer(modifier = Modifier.height(3.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (message.isStarred) {
-                Icon(
-                    imageVector = Icons.Outlined.Star,
-                    contentDescription = "Starred",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(12.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-            }
-            val meta = if (simLabel != null) "$timeText · $simLabel" else timeText
-            Text(
-                text = meta,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (isOutgoing) {
-                Spacer(modifier = Modifier.width(4.dp))
-                val (icon, tint) = when (message.status) {
-                    DeliveryStatus.DELIVERED -> Icons.Outlined.DoneAll to MaterialTheme.colorScheme.primary
-                    DeliveryStatus.FAILED -> Icons.Outlined.ErrorOutline to MaterialTheme.colorScheme.error
-                    else -> Icons.Outlined.Check to MaterialTheme.colorScheme.onSurfaceVariant
-                }
-                Icon(
-                    imageVector = icon,
-                    contentDescription = message.status.name,
-                    tint = tint,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-        }
-        if (isOutgoing && message.status == DeliveryStatus.FAILED) {
+        MessageBubbleMeta(
+            message = message,
+            isOutgoing = isOutgoing,
+            timeText = timeText,
+            simLabel = simLabel
+        )
+        if (!inSelectionMode && isOutgoing && message.status == DeliveryStatus.FAILED) {
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = "Not sent · Tap to retry",
@@ -631,6 +871,47 @@ private fun MessageBubble(
                 modifier = Modifier
                     .clickable(onClick = onRetry)
                     .padding(vertical = 2.dp, horizontal = 2.dp)
+            )
+        }
+        }
+    }
+}
+
+@Composable
+private fun MessageBubbleMeta(
+    message: SmsMessage,
+    isOutgoing: Boolean,
+    timeText: String,
+    simLabel: String?
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (message.isStarred) {
+            Icon(
+                imageVector = Icons.Outlined.Star,
+                contentDescription = "Starred",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(12.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+        }
+        val meta = if (simLabel != null) "$timeText · $simLabel" else timeText
+        Text(
+            text = meta,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (isOutgoing) {
+            Spacer(modifier = Modifier.width(4.dp))
+            val (icon, tint) = when (message.status) {
+                DeliveryStatus.DELIVERED -> Icons.Outlined.DoneAll to MaterialTheme.colorScheme.primary
+                DeliveryStatus.FAILED -> Icons.Outlined.ErrorOutline to MaterialTheme.colorScheme.error
+                else -> Icons.Outlined.Check to MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Icon(
+                imageVector = icon,
+                contentDescription = message.status.name,
+                tint = tint,
+                modifier = Modifier.size(14.dp)
             )
         }
     }

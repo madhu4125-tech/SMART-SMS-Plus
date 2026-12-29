@@ -311,6 +311,9 @@ interface MessageDao {
     @Query("UPDATE messages SET isStarred = :isStarred WHERE smsId = :smsId")
     suspend fun setStarred(smsId: Long, isStarred: Boolean)
 
+    @Query("UPDATE messages SET isStarred = :isStarred WHERE smsId IN (:smsIds)")
+    suspend fun setStarredByIds(smsIds: List<Long>, isStarred: Boolean)
+
     @Query(
         """
         UPDATE messages

@@ -155,6 +155,15 @@ class SmsRepository(
         messageDao.setStarred(smsId, starred)
     }
 
+    suspend fun setMessagesStarred(smsIds: Collection<Long>, starred: Boolean) =
+        withContext(Dispatchers.IO) {
+            val ids = smsIds.distinct()
+            if (ids.isEmpty()) return@withContext
+            ids.chunked(PROVIDER_BATCH_SIZE).forEach { chunk ->
+                messageDao.setStarredByIds(chunk, starred)
+            }
+        }
+
     /**
      * Saves a manual sender override rule and optionally recategorizes existing threads/messages.
      * When [applyToExisting] is false, existing threads and messages remain unchanged.
@@ -276,6 +285,24 @@ class SmsRepository(
             recomputeThreadSummary(threadId)
             Result.success(Unit)
         }
+
+    suspend fun deleteMessagesPermanently(
+        smsIds: Collection<Long>,
+        threadId: Long
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val ids = smsIds.distinct()
+        if (ids.isEmpty()) return@withContext Result.success(0)
+        if (!isDefaultSmsApp()) {
+            return@withContext Result.failure(
+                IllegalStateException("Set SMART SMS+ as default SMS app to permanently delete messages.")
+            )
+        }
+        val outcome = deleteMessagesWithVerification(ids) { chunk -> chunk }
+        if (outcome.deletedCount > 0) {
+            recomputeThreadSummary(threadId)
+        }
+        formatBatchResult(outcome.deletedCount, outcome.failedCount, "message(s)", outcome.lastError)
+    }
 
     /**
      * Permanently deletes non-starred messages in unpinned threads for Promotions, Spam, or Others.

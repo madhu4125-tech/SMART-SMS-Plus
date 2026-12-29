@@ -29,7 +29,8 @@ data class ConversationUiState(
     val activeSims: List<SimInfo> = emptyList(),
     val selectedSubId: Int = -1,
     val isMuted: Boolean = false,
-    val isSending: Boolean = false
+    val isSending: Boolean = false,
+    val selectedMessageIds: Set<Long> = emptySet()
 )
 
 class ConversationViewModel(
@@ -41,12 +42,13 @@ class ConversationViewModel(
     private val activeSims = repository.getActiveSims()
     private val selectedSubId = MutableStateFlow(repository.getDefaultSmsSubId())
     private val isSending = MutableStateFlow(false)
+    private val selectedMessageIds = MutableStateFlow<Set<Long>>(emptySet())
     private val mutedSendersFlow = prefsRepository.prefsFlow.map { it.mutedSenders }
 
     private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toastMessage: SharedFlow<String> = _toastMessage.asSharedFlow()
 
-    val uiState: StateFlow<ConversationUiState> = combine(
+    private val baseState = combine(
         repository.observeThread(threadId),
         repository.observeMessages(threadId),
         selectedSubId,
@@ -66,6 +68,14 @@ class ConversationViewModel(
             isMuted = thread != null && thread.normalizedSender in mutedSenders,
             isSending = sending
         )
+    }
+
+    val uiState: StateFlow<ConversationUiState> = combine(
+        baseState,
+        selectedMessageIds
+    ) { base, selected ->
+        val validIds = base.messages.mapTo(HashSet()) { it.smsId }
+        base.copy(selectedMessageIds = selected.intersect(validIds))
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -116,10 +126,51 @@ class ConversationViewModel(
         }
     }
 
+    fun toggleSelectMessage(smsId: Long) {
+        val current = selectedMessageIds.value
+        selectedMessageIds.value = if (smsId in current) current - smsId else current + smsId
+    }
+
+    fun selectAllMessages() {
+        selectedMessageIds.value = uiState.value.messages.mapTo(LinkedHashSet()) { it.smsId }
+    }
+
+    fun clearSelection() {
+        selectedMessageIds.value = emptySet()
+    }
+
+    fun starSelectedMessages(starred: Boolean) {
+        val ids = uiState.value.selectedMessageIds
+        if (ids.isEmpty()) return
+        selectedMessageIds.value = emptySet()
+        viewModelScope.launch {
+            repository.setMessagesStarred(ids, starred)
+            val label = if (ids.size == 1) "message" else "messages"
+            _toastMessage.tryEmit(
+                if (starred) "Starred ${ids.size} $label"
+                else "Unstarred ${ids.size} $label"
+            )
+        }
+    }
+
     fun deleteMessage(message: SmsMessage) {
         viewModelScope.launch {
             repository.deleteMessagePermanently(message.smsId, message.threadId)
                 .onSuccess { _toastMessage.tryEmit("Message deleted") }
+                .onFailure { err -> _toastMessage.tryEmit(err.message ?: "Delete failed") }
+        }
+    }
+
+    fun deleteSelectedMessages() {
+        val ids = uiState.value.selectedMessageIds
+        if (ids.isEmpty()) return
+        selectedMessageIds.value = emptySet()
+        viewModelScope.launch {
+            repository.deleteMessagesPermanently(ids, threadId)
+                .onSuccess { count ->
+                    val label = if (count == 1) "message" else "messages"
+                    _toastMessage.tryEmit("Deleted $count $label")
+                }
                 .onFailure { err -> _toastMessage.tryEmit(err.message ?: "Delete failed") }
         }
     }

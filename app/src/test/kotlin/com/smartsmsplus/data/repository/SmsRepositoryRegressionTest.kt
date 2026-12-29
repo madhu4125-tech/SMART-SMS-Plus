@@ -181,6 +181,45 @@ class SmsRepositoryRegressionTest {
     }
 
     @Test
+    fun batchMessageStarAndDeleteWorkWithPartialFailureVerification() = runBlocking {
+        seedThread(1L, "HDFCBK", "PERSONAL")
+        seedMessage(11L, 1L, "HDFCBK", "First", fakeNowMs - 3_000L, "PERSONAL", isRead = true)
+        seedMessage(12L, 1L, "HDFCBK", "Second", fakeNowMs - 2_000L, "PERSONAL", isRead = true)
+        seedMessage(13L, 1L, "HDFCBK", "Third", fakeNowMs - 1_000L, "PERSONAL", isRead = true)
+        listOf(11L, 12L, 13L).forEach { id ->
+            fakeProvider.rows[id] = FakeSmsRow(id, 1L, "HDFCBK", "msg $id", fakeNowMs, isRead = true)
+        }
+
+        // Batch star & unstar
+        repository.setMessagesStarred(listOf(11L, 12L), starred = true)
+        assertEquals(true, db.messageDao().getById(11L)?.isStarred)
+        assertEquals(true, db.messageDao().getById(12L)?.isStarred)
+        assertEquals(false, db.messageDao().getById(13L)?.isStarred)
+
+        repository.setMessagesStarred(listOf(11L, 12L), starred = false)
+        assertEquals(false, db.messageDao().getById(11L)?.isStarred)
+        assertEquals(false, db.messageDao().getById(12L)?.isStarred)
+
+        // Partial batch delete removes only confirmed-gone message (11L) and keeps 12L and 13L.
+        fakeProvider.deleteBehavior = { _, _, _ ->
+            fakeProvider.rows.remove(11L)
+            1
+        }
+        val partial = repository.deleteMessagesPermanently(listOf(11L, 12L), threadId = 1L)
+        assertTrue(partial.isFailure)
+        assertTrue(partial.exceptionOrNull()?.message?.contains("Deleted 1 message(s); 1 could not be deleted") == true)
+        assertNull(db.messageDao().getById(11L))
+        assertNotNull(db.messageDao().getById(12L))
+        assertNotNull(db.messageDao().getById(13L))
+
+        // Deleting remaining messages clears the empty thread row.
+        fakeProvider.deleteBehavior = null
+        val rest = repository.deleteMessagesPermanently(listOf(12L, 13L), threadId = 1L)
+        assertEquals(Result.success(2), rest)
+        assertNull(db.threadDao().getById(1L))
+    }
+
+    @Test
     fun autoCleanupRechecksEligibilityAndProtectsSensitiveMessages() = runBlocking {
         val oldTs = fakeNowMs - 10L * 24L * 60L * 60L * 1000L
         seedThread(1L, "PROMO", "PROMOTIONS", isPinned = false)
