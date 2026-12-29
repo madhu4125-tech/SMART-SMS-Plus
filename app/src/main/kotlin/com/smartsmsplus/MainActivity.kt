@@ -364,6 +364,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     composable("settings") {
+                        val smsBackupJobState by container.smsBackupManager.jobState.collectAsStateWithLifecycle()
                         SettingsScreen(
                             prefs = prefs,
                             updater = container.updater,
@@ -400,14 +401,18 @@ class MainActivity : ComponentActivity() {
                             },
                             onExportBackup = { uri -> container.backupManager.exportToUri(uri) },
                             onImportBackup = { uri -> container.backupManager.importFromUri(uri) },
-                            onExportSmsBackup = { uri, password, onProgress ->
-                                container.smsBackupManager.exportToUri(uri, password, onProgress)
+                            smsBackupJobState = smsBackupJobState,
+                            onStartSmsExport = { uri, password ->
+                                container.smsBackupManager.startExport(uri, password)
                             },
                             onPreviewSmsBackup = { uri, password ->
                                 container.smsBackupManager.previewFromUri(uri, password)
                             },
-                            onRestoreSmsBackup = { uri, password, onProgress ->
-                                container.smsBackupManager.restoreFromUri(uri, password, onProgress)
+                            onStartSmsRestore = { uri, password ->
+                                container.smsBackupManager.startRestore(uri, password)
+                            },
+                            onClearSmsBackupResult = {
+                                container.smsBackupManager.clearJobResult()
                             }
                         )
                     }

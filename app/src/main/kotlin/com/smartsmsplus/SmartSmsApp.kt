@@ -69,7 +69,9 @@ class AppContainer(context: Context) {
             context = appContext,
             threadDao = database.threadDao(),
             messageDao = database.messageDao(),
-            smsSync = smsSync
+            smsSync = smsSync,
+            applicationScope = applicationScope,
+            notifier = notifier
         )
 
     private val smsSender: SmsSender = SmsSender(
@@ -102,6 +104,9 @@ class SmartSmsApp : Application() {
         super.onCreate()
         container = AppContainer(this)
         container.notifier.ensureChannels()
+        container.applicationScope.launch {
+            com.smartsmsplus.data.backup.SmsBackupManager.cleanupLeftoverTempFiles(cacheDir)
+        }
         AutoCleanupWorker.schedule(this)
         registerSmsObserver()
     }

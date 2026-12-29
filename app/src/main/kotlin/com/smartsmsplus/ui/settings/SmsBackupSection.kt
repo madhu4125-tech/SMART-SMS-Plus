@@ -19,6 +19,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,10 +32,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.smartsmsplus.data.backup.SmsBackupCodec
-import com.smartsmsplus.data.backup.SmsBackupExportSummary
+import com.smartsmsplus.data.backup.SmsBackupJobState
 import com.smartsmsplus.data.backup.SmsBackupPreview
-import com.smartsmsplus.data.backup.SmsBackupProgress
-import com.smartsmsplus.data.backup.SmsRestoreSummary
 import com.smartsmsplus.sms.DefaultSmsHelper
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -50,9 +49,11 @@ private data class PendingRestore(
 @Composable
 internal fun SmsBackupSection(
     snackbarHostState: SnackbarHostState,
-    onExportSmsBackup: suspend (Uri, String, (SmsBackupProgress) -> Unit) -> Result<SmsBackupExportSummary>,
+    jobState: SmsBackupJobState,
+    onStartSmsExport: (Uri, String) -> Boolean,
     onPreviewSmsBackup: suspend (Uri, String) -> Result<SmsBackupPreview>,
-    onRestoreSmsBackup: suspend (Uri, String, (SmsBackupProgress) -> Unit) -> Result<SmsRestoreSummary>
+    onStartSmsRestore: (Uri, String) -> Boolean,
+    onClearSmsBackupResult: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -62,32 +63,30 @@ internal fun SmsBackupSection(
 
     var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
     var pendingRestore by remember { mutableStateOf<PendingRestore?>(null) }
+    var isVerifying by remember { mutableStateOf(false) }
 
-    var busyLabel by remember { mutableStateOf<String?>(null) }
-    var progress by remember { mutableStateOf<SmsBackupProgress?>(null) }
+    LaunchedEffect(jobState) {
+        when (jobState) {
+            is SmsBackupJobState.Completed -> {
+                snackbarHostState.showSnackbar(jobState.message)
+                onClearSmsBackupResult()
+            }
+            is SmsBackupJobState.Failed -> {
+                snackbarHostState.showSnackbar(jobState.message)
+                onClearSmsBackupResult()
+            }
+            else -> Unit
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
         val password = pendingExportPassword
         pendingExportPassword = null
-        if (uri != null && password != null) {
-            busyLabel = "Exporting SMS backup…"
-            progress = null
+        if (uri != null && password != null && !onStartSmsExport(uri, password)) {
             scope.launch {
-                val result = onExportSmsBackup(uri, password) { p -> progress = p }
-                busyLabel = null
-                progress = null
-                result
-                    .onSuccess { s ->
-                        snackbarHostState.showSnackbar(
-                            "Exported ${s.exportedCount} SMS (${s.starredCount} starred, ${s.pinnedSenderCount} pinned). " +
-                                "Excluded ${s.skippedExcludedCount} OTP/Promo/Spam."
-                        )
-                    }
-                    .onFailure { err ->
-                        snackbarHostState.showSnackbar(err.message ?: "SMS export failed")
-                    }
+                snackbarHostState.showSnackbar("Another backup or restore is already running.")
             }
         }
     }
@@ -100,7 +99,8 @@ internal fun SmsBackupSection(
         }
     }
 
-    val isBusy = busyLabel != null
+    val runningJob = jobState as? SmsBackupJobState.Running
+    val isBusy = runningJob != null || isVerifying
 
     Text(
         text = "Full SMS Backup (Encrypted)",
@@ -110,7 +110,9 @@ internal fun SmsBackupSection(
     Spacer(modifier = Modifier.height(6.dp))
     Text(
         text = "Manual local backup for switching phones or resetting. Encrypted with your password " +
-            "(min ${SmsBackupCodec.MIN_PASSWORD_LENGTH} characters). Excludes OTP, Promotions, and Spam. " +
+            "(min ${SmsBackupCodec.MIN_PASSWORD_LENGTH} characters). Runs in the background with a progress " +
+            "notification even if you leave this screen. OTP, promotions, and spam messages are never backed up. " +
+            "Up to ${SmsBackupCodec.MAX_SMS_RECORDS} messages are saved per file. " +
             "Rules & settings are backed up separately above.",
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -118,17 +120,15 @@ internal fun SmsBackupSection(
     Spacer(modifier = Modifier.height(10.dp))
 
     if (isBusy) {
-        val current = progress
-        val statusText = if (current != null && current.total > 0) {
-            "$busyLabel ${current.processed} / ${current.total}"
-        } else {
-            busyLabel.orEmpty()
-        }
+        val label = if (isVerifying) "Verifying backup…" else runningJob?.label.orEmpty()
+        val processed = runningJob?.processed ?: 0
+        val total = runningJob?.total ?: 0
+        val statusText = if (!isVerifying && total > 0) "$label $processed / $total" else label
         Text(text = statusText, style = MaterialTheme.typography.labelMedium)
         Spacer(modifier = Modifier.height(6.dp))
-        if (current != null && current.total > 0) {
+        if (!isVerifying && total > 0) {
             LinearProgressIndicator(
-                progress = { (current.processed.toFloat() / current.total.toFloat()).coerceIn(0f, 1f) },
+                progress = { (processed.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth()
             )
         } else {
@@ -183,11 +183,10 @@ internal fun SmsBackupSection(
             onDismiss = { pendingRestoreUri = null },
             onConfirm = { password ->
                 pendingRestoreUri = null
-                busyLabel = "Verifying backup…"
-                progress = null
+                isVerifying = true
                 scope.launch {
                     val result = onPreviewSmsBackup(restoreUri, password)
-                    busyLabel = null
+                    isVerifying = false
                     result
                         .onSuccess { preview ->
                             pendingRestore = PendingRestore(restoreUri, password, preview)
@@ -207,25 +206,10 @@ internal fun SmsBackupSection(
             onDismiss = { pendingRestore = null },
             onConfirm = {
                 pendingRestore = null
-                busyLabel = "Restoring SMS backup…"
-                progress = SmsBackupProgress(0, restoreCandidate.preview.totalCount)
-                scope.launch {
-                    val result = onRestoreSmsBackup(
-                        restoreCandidate.uri,
-                        restoreCandidate.password
-                    ) { p -> progress = p }
-                    busyLabel = null
-                    progress = null
-                    result
-                        .onSuccess { s ->
-                            val failNote = if (s.failedCount > 0) ", ${s.failedCount} failed" else ""
-                            snackbarHostState.showSnackbar(
-                                "Restored ${s.restoredCount} SMS, skipped ${s.skippedDuplicates} duplicates$failNote"
-                            )
-                        }
-                        .onFailure { err ->
-                            snackbarHostState.showSnackbar(err.message ?: "SMS restore failed")
-                        }
+                if (!onStartSmsRestore(restoreCandidate.uri, restoreCandidate.password)) {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Another backup or restore is already running.")
+                    }
                 }
             }
         )

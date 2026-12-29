@@ -43,7 +43,8 @@ data class SmsBackupPreview(
     val starredCount: Int,
     val pinnedSenderCount: Int,
     val exportedAt: Long,
-    val excludedCategories: List<String> = emptyList()
+    val excludedCategories: List<String> = emptyList(),
+    val hitRecordCap: Boolean = false
 )
 
 /**
@@ -63,6 +64,8 @@ object SmsBackupCodec {
     const val MIN_PASSWORD_LENGTH = 6
     const val DEFAULT_PBKDF2_ITERATIONS = 210_000
     const val MAX_SMS_RECORDS = 100_000
+    const val MAX_BACKUP_MB = 200
+    const val MAX_ENCRYPTED_BYTES = MAX_BACKUP_MB.toLong() * 1024L * 1024L
     private const val SALT_BYTES = 16
     private const val IV_BYTES = 12
     private const val KEY_BITS = 256
@@ -78,6 +81,12 @@ object SmsBackupCodec {
     fun validatePassword(password: String) {
         require(password.length >= MIN_PASSWORD_LENGTH) {
             "Password must be at least $MIN_PASSWORD_LENGTH characters."
+        }
+    }
+
+    fun validateBackupFileSize(sizeBytes: Long, maxBytes: Long = MAX_ENCRYPTED_BYTES) {
+        require(sizeBytes <= maxBytes) {
+            "Backup file is too large (max $MAX_BACKUP_MB MB)."
         }
     }
 
@@ -97,6 +106,7 @@ object SmsBackupCodec {
         exportedAt: Long,
         records: Sequence<SmsBackupRecord>,
         iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
+        maxRecords: Int = MAX_SMS_RECORDS,
         onRecordWritten: (Int) -> Unit = {}
     ): SmsBackupPreview {
         validatePassword(password)
@@ -121,7 +131,7 @@ object SmsBackupCodec {
         CipherOutputStream(output, cipher).use { cipherOut ->
             GZIPOutputStream(cipherOut).use { gzipOut ->
                 BufferedWriter(OutputStreamWriter(gzipOut, Charsets.UTF_8)).use { writer ->
-                    writeNdjsonRecords(writer, exportedAt, records, stats, onRecordWritten)
+                    writeNdjsonRecords(writer, exportedAt, records, stats, maxRecords, onRecordWritten)
                 }
             }
         }
@@ -134,6 +144,7 @@ object SmsBackupCodec {
         exportedAt: Long,
         records: Sequence<SmsBackupRecord>,
         stats: PayloadAccumulator,
+        maxRecords: Int,
         onRecordWritten: (Int) -> Unit
     ) {
         val meta = JSONObject().apply {
@@ -145,9 +156,10 @@ object SmsBackupCodec {
         writer.write(meta.toString())
         writer.newLine()
 
-        records.forEach { rec ->
-            require(stats.count < MAX_SMS_RECORDS) {
-                "Too many messages in backup (max $MAX_SMS_RECORDS)."
+        for (rec in records) {
+            if (stats.count >= maxRecords) {
+                stats.hitRecordCap = true
+                break
             }
             writer.write(serializeRecord(rec).toString())
             writer.newLine()
@@ -178,10 +190,12 @@ object SmsBackupCodec {
     fun decryptAndVerify(
         input: InputStream,
         password: String,
-        verifiedPlaintextFile: File? = null
+        verifiedPlaintextFile: File? = null,
+        maxEncryptedBytes: Long = MAX_ENCRYPTED_BYTES
     ): Result<SmsBackupPreview> = runCatching {
         validatePassword(password)
-        val headerIn = DataInputStream(input)
+        val boundedInput = BoundedInputStream(input, maxEncryptedBytes)
+        val headerIn = DataInputStream(boundedInput)
         val magic = ByteArray(MAGIC.size)
         headerIn.readFully(magic)
         require(magic.contentEquals(MAGIC)) {
@@ -204,7 +218,7 @@ object SmsBackupCodec {
         }
 
         try {
-            readAuthenticatedPayload(input, cipher, verifiedPlaintextFile)
+            readAuthenticatedPayload(boundedInput, cipher, verifiedPlaintextFile)
         } catch (err: AEADBadTagException) {
             verifiedPlaintextFile?.delete()
             throw IllegalArgumentException(WRONG_PASSWORD_MESSAGE, err)
@@ -219,6 +233,10 @@ object SmsBackupCodec {
             if (err.cause is AEADBadTagException) {
                 throw IllegalArgumentException(WRONG_PASSWORD_MESSAGE, err)
             }
+            val cause = err.cause
+            if (cause is IllegalArgumentException) {
+                throw IllegalArgumentException(cause.message, err)
+            }
             throw err
         } catch (err: IllegalArgumentException) {
             verifiedPlaintextFile?.delete()
@@ -227,6 +245,36 @@ object SmsBackupCodec {
             verifiedPlaintextFile?.delete()
             throw IllegalArgumentException(WRONG_PASSWORD_MESSAGE, err)
         }
+    }
+
+    private class BoundedInputStream(
+        private val delegate: InputStream,
+        private val maxBytes: Long
+    ) : InputStream() {
+        private var bytesRead = 0L
+
+        private fun track(count: Int) {
+            if (count > 0) {
+                bytesRead += count
+                require(bytesRead <= maxBytes) {
+                    "Backup file is too large (max $MAX_BACKUP_MB MB)."
+                }
+            }
+        }
+
+        override fun read(): Int {
+            val value = delegate.read()
+            if (value != -1) track(1)
+            return value
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val count = delegate.read(b, off, len)
+            track(count)
+            return count
+        }
+
+        override fun close() = delegate.close()
     }
 
     fun readVerifiedRecords(
@@ -302,6 +350,7 @@ object SmsBackupCodec {
     private class PayloadAccumulator(var exportedAt: Long) {
         val excluded = ArrayList<String>()
         var count = 0
+        var hitRecordCap = false
         private var starredCount = 0
         private val pinnedSenders = HashSet<String>()
 
@@ -318,7 +367,8 @@ object SmsBackupCodec {
             starredCount = starredCount,
             pinnedSenderCount = pinnedSenders.size,
             exportedAt = exportedAt,
-            excludedCategories = if (excluded.isEmpty()) EXCLUDED_CATEGORIES.sorted() else excluded
+            excludedCategories = if (excluded.isEmpty()) EXCLUDED_CATEGORIES.sorted() else excluded,
+            hitRecordCap = hitRecordCap
         )
     }
 

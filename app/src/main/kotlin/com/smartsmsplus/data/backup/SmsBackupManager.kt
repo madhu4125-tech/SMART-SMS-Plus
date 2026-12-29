@@ -26,8 +26,16 @@ data class SmsBackupExportSummary(
     val exportedCount: Int,
     val skippedExcludedCount: Int,
     val starredCount: Int,
-    val pinnedSenderCount: Int
+    val pinnedSenderCount: Int,
+    val unsyncedIncludedCount: Int = 0,
+    val hitRecordCap: Boolean = false
 )
+
+enum class ExportRowDisposition {
+    INCLUDE,
+    EXCLUDE_CATEGORY,
+    INCLUDE_UNSYNCED
+}
 
 data class SmsRestoreSummary(
     val restoredCount: Int,
@@ -42,6 +50,8 @@ class SmsBackupManager(
     private val threadDao: ThreadDao,
     private val messageDao: MessageDao,
     private val smsSync: TelephonySmsSync,
+    applicationScope: kotlinx.coroutines.CoroutineScope? = null,
+    notifier: com.smartsmsplus.notification.SmsNotifier? = null,
     private val isDefaultSmsApp: () -> Boolean = { DefaultSmsHelper.isDefaultSmsApp(context) },
     private val hasReadSmsPermission: () -> Boolean = {
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) ==
@@ -49,6 +59,40 @@ class SmsBackupManager(
     },
     private val nowProvider: () -> Long = { System.currentTimeMillis() }
 ) {
+    private val fallbackScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
+    )
+    private val jobRunner = SmsBackupJobRunner(
+        appScope = applicationScope ?: fallbackScope,
+        onProgressNotify = { title, processed, total ->
+            notifier?.showBackupProgress(title, processed, total)
+        },
+        onFinishedNotify = { title, message, isError ->
+            notifier?.showBackupResult(title, message, isError)
+        }
+    )
+
+    val jobState: kotlinx.coroutines.flow.StateFlow<SmsBackupJobState> = jobRunner.state
+
+    fun startExport(uri: Uri, password: String): Boolean = jobRunner.start(
+        kind = SmsBackupJobKind.EXPORT,
+        label = "Exporting SMS backup…"
+    ) { onProgress ->
+        exportToUri(uri, password, onProgress).map { formatExportMessage(it) }
+    }
+
+    fun startRestore(uri: Uri, password: String): Boolean = jobRunner.start(
+        kind = SmsBackupJobKind.RESTORE,
+        label = "Restoring SMS backup…"
+    ) { onProgress ->
+        restoreFromUri(uri, password, onProgress).map { s ->
+            val failNote = if (s.failedCount > 0) ", ${s.failedCount} failed" else ""
+            "Restored ${s.restoredCount} SMS, skipped ${s.skippedDuplicates} duplicates$failNote"
+        }
+    }
+
+    fun clearJobResult() = jobRunner.clearFinished()
+
     suspend fun exportToUri(
         uri: Uri,
         password: String,
@@ -60,12 +104,16 @@ class SmsBackupManager(
                 "SMS permission is required to export messages."
             }
 
-            // Ensure every provider SMS has a current Room category so OTP/Promotions/Spam are reliably excluded.
+            // Ensure every provider SMS has a current Room category so OTP/Promotions/Spam are excluded.
             smsSync.syncInbox(forceFull = false)
-
-            val metaById = messageDao.getBackupMetaRows().associateBy { it.smsId }
+            var metaById = messageDao.getBackupMetaRows().associateBy { it.smsId }
+            if (hasUnsyncedProviderRows(metaById)) {
+                smsSync.syncInbox(forceFull = false)
+                metaById = messageDao.getBackupMetaRows().associateBy { it.smsId }
+            }
             val pinnedSenders = threadDao.getPinnedNormalizedSenders().toHashSet()
             var skippedExcluded = 0
+            var unsyncedIncluded = 0
 
             val projection = arrayOf(
                 Telephony.Sms._ID,
@@ -85,7 +133,8 @@ class SmsBackupManager(
                 "${Telephony.Sms.DATE} ASC"
             ) ?: error("Could not read messages from Android SMS provider.")
 
-            val preview = cursor.use { c ->
+            var preview: SmsBackupPreview? = null
+            cursor.use { c ->
                 val total = c.count
                 val cols = ExportColumns(c)
                 var seen = 0
@@ -95,10 +144,14 @@ class SmsBackupManager(
                         seen++
                         val smsId = c.getLong(cols.idIdx)
                         val meta = metaById[smsId]
-                        if (meta == null || !SmsBackupCodec.shouldIncludeCategory(meta.category)) {
-                            skippedExcluded++
-                            onProgress(SmsBackupProgress(seen, total))
-                            continue
+                        when (classifyExportRow(meta?.category)) {
+                            ExportRowDisposition.EXCLUDE_CATEGORY -> {
+                                skippedExcluded++
+                                onProgress(SmsBackupProgress(seen, total))
+                                continue
+                            }
+                            ExportRowDisposition.INCLUDE_UNSYNCED -> unsyncedIncluded++
+                            ExportRowDisposition.INCLUDE -> Unit
                         }
                         val address = c.getString(cols.addrIdx).orEmpty()
                         val normalizedSender = DisplayFormatters.normalizeSenderKey(address)
@@ -111,7 +164,7 @@ class SmsBackupManager(
                                 read = c.getInt(cols.readIdx) == 1,
                                 seen = c.getInt(cols.seenIdx) == 1,
                                 status = c.getInt(cols.statusIdx),
-                                isStarred = meta.isStarred,
+                                isStarred = meta?.isStarred == true,
                                 isPinned = normalizedSender in pinnedSenders
                             )
                         )
@@ -119,22 +172,31 @@ class SmsBackupManager(
                     }
                 }
 
-                context.contentResolver.openOutputStream(uri)?.use { stream ->
-                    SmsBackupCodec.encodeStream(
+                // Only copy to the user-selected URI after encoding completes cleanly.
+                writeToTempThenCopy(
+                    cacheDir = context.cacheDir,
+                    openDestination = { context.contentResolver.openOutputStream(uri) }
+                ) { stream ->
+                    preview = SmsBackupCodec.encodeStream(
                         output = stream,
                         password = password,
                         exportedAt = nowProvider(),
                         records = recordSeq
                     )
-                } ?: error("Could not open destination file for writing.")
+                }
             }
 
+            val completed = requireNotNull(preview) { "Backup encoding did not complete." }
             SmsBackupExportSummary(
-                exportedCount = preview.totalCount,
+                exportedCount = completed.totalCount,
                 skippedExcludedCount = skippedExcluded,
-                starredCount = preview.starredCount,
-                pinnedSenderCount = preview.pinnedSenderCount
+                starredCount = completed.starredCount,
+                pinnedSenderCount = completed.pinnedSenderCount,
+                unsyncedIncludedCount = unsyncedIncluded,
+                hitRecordCap = completed.hitRecordCap
             )
+        }.onFailure { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
         }
     }
 
@@ -144,6 +206,7 @@ class SmsBackupManager(
     ): Result<SmsBackupPreview> = withContext(Dispatchers.IO) {
         runCatching {
             SmsBackupCodec.validatePassword(password)
+            validateUriFileSize(uri)
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 SmsBackupCodec.decryptAndVerify(stream, password).getOrThrow()
             } ?: error("Could not open backup file for reading.")
@@ -160,8 +223,9 @@ class SmsBackupManager(
             check(isDefaultSmsApp()) {
                 "Set SMART SMS+ as default SMS app to restore SMS messages."
             }
+            validateUriFileSize(uri)
 
-            val tempFile = File.createTempFile("sms_restore_", ".ndjson", context.cacheDir)
+            val tempFile = File.createTempFile(RESTORE_TEMP_PREFIX, RESTORE_TEMP_SUFFIX, context.cacheDir)
             try {
                 // Fully decrypt & verify GCM authentication tag BEFORE inserting anything into the inbox.
                 val preview = context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -309,7 +373,104 @@ class SmsBackupManager(
         val pinnedSenders: MutableSet<String> = LinkedHashSet()
     }
 
+    private fun hasUnsyncedProviderRows(
+        metaById: Map<Long, com.smartsmsplus.data.db.MessageBackupMetaRow>
+    ): Boolean {
+        val cursor = runCatching {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                arrayOf(Telephony.Sms._ID),
+                null,
+                null,
+                null
+            )
+        }.getOrNull() ?: return false
+        return cursor.use { c ->
+            val idIdx = c.getColumnIndex(Telephony.Sms._ID)
+            if (idIdx < 0) return@use false
+            while (c.moveToNext()) {
+                if (c.getLong(idIdx) !in metaById) return@use true
+            }
+            false
+        }
+    }
+
+    private fun validateUriFileSize(uri: Uri) {
+        val reportedSize = runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val idx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                if (idx < 0 || cursor.isNull(idx)) null else cursor.getLong(idx)
+            }
+        }.getOrNull()
+        if (reportedSize != null && reportedSize >= 0L) {
+            SmsBackupCodec.validateBackupFileSize(reportedSize)
+        }
+    }
+
     companion object {
         private const val BATCH_SIZE = 200
+        internal const val EXPORT_TEMP_PREFIX = "sms_export_"
+        internal const val EXPORT_TEMP_SUFFIX = ".smssms"
+        internal const val RESTORE_TEMP_PREFIX = "sms_restore_"
+        internal const val RESTORE_TEMP_SUFFIX = ".ndjson"
+
+        internal fun classifyExportRow(category: String?): ExportRowDisposition = when {
+            category == null -> ExportRowDisposition.INCLUDE_UNSYNCED
+            !SmsBackupCodec.shouldIncludeCategory(category) -> ExportRowDisposition.EXCLUDE_CATEGORY
+            else -> ExportRowDisposition.INCLUDE
+        }
+
+        internal fun formatExportMessage(summary: SmsBackupExportSummary): String = buildString {
+            append("Exported ${summary.exportedCount} SMS ")
+            append("(${summary.starredCount} starred, ${summary.pinnedSenderCount} pinned). ")
+            append("Excluded ${summary.skippedExcludedCount} OTP/promotions/spam.")
+            if (summary.unsyncedIncludedCount > 0) {
+                append(" Included ${summary.unsyncedIncludedCount} not-yet-synced SMS.")
+            }
+            if (summary.hitRecordCap) {
+                append(" Reached the ${SmsBackupCodec.MAX_SMS_RECORDS}-message cap.")
+            }
+        }
+
+        internal fun cleanupLeftoverTempFiles(cacheDir: File): Int {
+            val stale = cacheDir.listFiles()?.filter { file ->
+                file.isFile && (
+                    (file.name.startsWith(RESTORE_TEMP_PREFIX) && file.name.endsWith(RESTORE_TEMP_SUFFIX)) ||
+                        (file.name.startsWith(EXPORT_TEMP_PREFIX) && file.name.endsWith(EXPORT_TEMP_SUFFIX))
+                    )
+            }.orEmpty()
+            var removed = 0
+            stale.forEach { file ->
+                if (file.delete()) removed++
+            }
+            return removed
+        }
+
+        internal fun writeToTempThenCopy(
+            cacheDir: File,
+            openDestination: () -> java.io.OutputStream?,
+            writePayload: (java.io.OutputStream) -> Unit
+        ) {
+            val tempFile = File.createTempFile(EXPORT_TEMP_PREFIX, EXPORT_TEMP_SUFFIX, cacheDir)
+            try {
+                tempFile.outputStream().buffered().use { stream ->
+                    writePayload(stream)
+                }
+                val dest = openDestination() ?: error("Could not open destination file for writing.")
+                dest.use { out ->
+                    tempFile.inputStream().buffered().use { inp -> inp.copyTo(out) }
+                    out.flush()
+                }
+            } finally {
+                tempFile.delete()
+            }
+        }
     }
 }
