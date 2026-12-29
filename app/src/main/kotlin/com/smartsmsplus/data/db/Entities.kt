@@ -99,6 +99,7 @@ data class ReminderEntity(
     val leadMinutes: Int,
     val isManual: Boolean = false,
     val createdAt: Long,
-    val notifiedAt: Long? = null
+    val notifiedAt: Long? = null,
+    val normalizedSender: String? = null
 )
 

@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BlockedKeywordEntity::class,
         ReminderEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class SmartSmsDatabase : RoomDatabase() {
@@ -72,13 +72,44 @@ abstract class SmartSmsDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `reminders` ADD COLUMN `normalizedSender` TEXT"
+                )
+                val updates = ArrayList<Pair<Long, String>>()
+                db.query(
+                    """
+                    SELECT r.`id`, m.`address`
+                    FROM `reminders` r
+                    INNER JOIN `messages` m ON r.`smsId` = m.`smsId`
+                    """.trimIndent()
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(0)
+                        val address = cursor.getString(1).orEmpty()
+                        val normalized = com.smartsmsplus.domain.model.DisplayFormatters.normalizeSenderKey(address)
+                        if (normalized.isNotEmpty()) {
+                            updates.add(id to normalized)
+                        }
+                    }
+                }
+                updates.forEach { (id, normalized) ->
+                    db.execSQL(
+                        "UPDATE `reminders` SET `normalizedSender` = ? WHERE `id` = ?",
+                        arrayOf<Any>(normalized, id)
+                    )
+                }
+            }
+        }
+
         fun create(context: Context): SmartSmsDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 SmartSmsDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }
