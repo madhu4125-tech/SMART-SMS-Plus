@@ -183,14 +183,18 @@ class SmsBackupCodecTest {
                 maxEncryptedBytes = (encrypted.size - 1).toLong()
             )
             assertTrue(res.isFailure)
-            assertTrue(res.exceptionOrNull()?.message?.contains("too large") == true)
+            assertEquals("Backup file is too large (max 50 MB).", res.exceptionOrNull()?.message)
             assertFalse(tempFile.exists())
         } finally {
             tempFile.delete()
         }
 
+        assertEquals(50, SmsBackupCodec.MAX_BACKUP_MB)
+        assertEquals(50L * 1024L * 1024L, SmsBackupCodec.MAX_ENCRYPTED_BYTES)
         assertTrue(runCatching { SmsBackupCodec.validateBackupFileSize(SmsBackupCodec.MAX_ENCRYPTED_BYTES) }.isSuccess)
-        assertTrue(runCatching { SmsBackupCodec.validateBackupFileSize(SmsBackupCodec.MAX_ENCRYPTED_BYTES + 1L) }.isFailure)
+        val over = runCatching { SmsBackupCodec.validateBackupFileSize(SmsBackupCodec.MAX_ENCRYPTED_BYTES + 1L) }
+        assertTrue(over.isFailure)
+        assertEquals("Backup file is too large (max 50 MB).", over.exceptionOrNull()?.message)
     }
 
     @Test

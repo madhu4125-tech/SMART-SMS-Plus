@@ -64,7 +64,7 @@ object SmsBackupCodec {
     const val MIN_PASSWORD_LENGTH = 6
     const val DEFAULT_PBKDF2_ITERATIONS = 210_000
     const val MAX_SMS_RECORDS = 100_000
-    const val MAX_BACKUP_MB = 200
+    const val MAX_BACKUP_MB = 50
     const val MAX_ENCRYPTED_BYTES = MAX_BACKUP_MB.toLong() * 1024L * 1024L
     private const val SALT_BYTES = 16
     private const val IV_BYTES = 12
