@@ -130,7 +130,7 @@ class SmsBackupManager(
                 projection,
                 null,
                 null,
-                "${Telephony.Sms.DATE} ASC"
+                EXPORT_SORT_ORDER
             ) ?: error("Could not read messages from Android SMS provider.")
 
             var preview: SmsBackupPreview? = null
@@ -416,6 +416,7 @@ class SmsBackupManager(
 
     companion object {
         private const val BATCH_SIZE = 200
+        internal const val EXPORT_SORT_ORDER = "${Telephony.Sms.DATE} DESC, ${Telephony.Sms._ID} DESC"
         internal const val EXPORT_TEMP_PREFIX = "sms_export_"
         internal const val EXPORT_TEMP_SUFFIX = ".smssms"
         internal const val RESTORE_TEMP_PREFIX = "sms_restore_"
@@ -435,7 +436,7 @@ class SmsBackupManager(
                 append(" Included ${summary.unsyncedIncludedCount} not-yet-synced SMS.")
             }
             if (summary.hitRecordCap) {
-                append(" Reached the ${SmsBackupCodec.MAX_SMS_RECORDS}-message cap.")
+                append(" Reached the ${SmsBackupCodec.MAX_SMS_RECORDS}-message cap — kept newest messages.")
             }
         }
 

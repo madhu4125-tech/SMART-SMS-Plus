@@ -99,7 +99,8 @@ class SmsBackupManagerTest {
         )
         assertTrue(msg.contains("Excluded 250 OTP/promotions/spam"))
         assertTrue(msg.contains("Included 4 not-yet-synced SMS"))
-        assertTrue(msg.contains("Reached the 100000-message cap"))
+        assertTrue(msg.contains("Reached the 100000-message cap — kept newest messages"))
+        assertTrue(SmsBackupManager.EXPORT_SORT_ORDER.contains("DESC"))
     }
 
     private fun leftoverExports(dir: File): List<File> =

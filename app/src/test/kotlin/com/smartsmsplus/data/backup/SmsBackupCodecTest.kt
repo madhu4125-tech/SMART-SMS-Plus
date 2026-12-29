@@ -195,7 +195,7 @@ class SmsBackupCodecTest {
 
     @Test
     fun stopsCleanlyAndReportsCapWhenRecordLimitReached() {
-        val records = (1..4).map { idx ->
+        val records = (4 downTo 1).map { idx ->
             SmsBackupRecord("9876543210", "Msg $idx", 1_000L + idx, 1, true, true, -1)
         }
         val out = ByteArrayOutputStream()
@@ -221,7 +221,7 @@ class SmsBackupCodecTest {
             assertEquals(2, decodedPreview.totalCount)
             val decoded = mutableListOf<SmsBackupRecord>()
             SmsBackupCodec.readVerifiedRecords(tempFile) { decoded.add(it) }
-            assertEquals(listOf("Msg 1", "Msg 2"), decoded.map { it.body })
+            assertEquals(listOf("Msg 4", "Msg 3"), decoded.map { it.body })
         } finally {
             tempFile.delete()
         }
