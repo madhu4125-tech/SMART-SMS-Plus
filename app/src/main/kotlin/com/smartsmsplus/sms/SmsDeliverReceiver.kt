@@ -87,7 +87,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                     // will import it into Room if the write below is cut short.
                     val prefs = runCatching { app.container.prefsRepository.prefsFlow.first() }.getOrNull()
                     val normalizedSender = DisplayFormatters.normalizeSenderKey(address)
-                    val shouldNotify = prefs != null && normalizedSender !in prefs.mutedSenders
+                    val (shouldNotify, autoCopyOtp) = resolveNotificationDefaults(normalizedSender, prefs)
 
                     processIncomingSms(
                         notify = {
@@ -99,7 +99,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                                     body = body,
                                     category = result.category,
                                     otpCode = result.otpCode,
-                                    autoCopyOtp = prefs?.otpAutoCopy == true
+                                    autoCopyOtp = autoCopyOtp
                                 )
                             }
                         },
@@ -173,6 +173,19 @@ class SmsDeliverReceiver : BroadcastReceiver() {
 
     companion object {
         const val RECEIVER_TIMEOUT_MS = 8_500L
+
+        /**
+         * Returns (shouldNotify, autoCopyOtp). When preferences fail to load, default to
+         * notifying (not muted) with OTP auto-copy off so OTP alerts are never silently dropped.
+         */
+        internal fun resolveNotificationDefaults(
+            normalizedSender: String,
+            prefs: com.smartsmsplus.data.prefs.UserPrefs?
+        ): Pair<Boolean, Boolean> = if (prefs == null) {
+            true to false
+        } else {
+            (normalizedSender !in prefs.mutedSenders) to prefs.otpAutoCopy
+        }
 
         /**
          * Runs notification, Room persistence, and reminder processing in order while isolating

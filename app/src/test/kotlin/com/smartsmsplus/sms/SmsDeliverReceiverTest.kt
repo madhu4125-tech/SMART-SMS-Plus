@@ -39,4 +39,23 @@ class SmsDeliverReceiverTest {
 
         assertTrue(saved)
     }
+
+    @Test
+    fun prefsFailureStillNotifiesWithoutAutoCopy() {
+        val (shouldNotify, autoCopy) = SmsDeliverReceiver.resolveNotificationDefaults("HDFCBK", null)
+        assertTrue(shouldNotify)
+        org.junit.Assert.assertFalse(autoCopy)
+
+        val muted = com.smartsmsplus.data.prefs.UserPrefs(
+            otpAutoCopy = true,
+            mutedSenders = setOf("HDFCBK")
+        )
+        val (mutedNotify, mutedAutoCopy) = SmsDeliverReceiver.resolveNotificationDefaults("HDFCBK", muted)
+        org.junit.Assert.assertFalse(mutedNotify)
+        assertTrue(mutedAutoCopy)
+
+        val (unmutedNotify, unmutedAutoCopy) = SmsDeliverReceiver.resolveNotificationDefaults("ICICIB", muted)
+        assertTrue(unmutedNotify)
+        assertTrue(unmutedAutoCopy)
+    }
 }
