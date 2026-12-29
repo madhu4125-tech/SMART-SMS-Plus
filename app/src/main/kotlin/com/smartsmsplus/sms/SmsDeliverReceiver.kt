@@ -105,50 +105,20 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                         },
                         saveToRoom = {
                             app.container.smsSync.dbMutex.withLock {
-                                db.withTransaction {
-                                    val existingThread = db.threadDao().getById(threadId)
-                                    val isNewer = existingThread == null || timestamp >= existingThread.lastMessageAt
-                                    db.threadDao().upsert(
-                                        ThreadEntity(
-                                            threadId = threadId,
-                                            rawAddress = if (isNewer) address else existingThread!!.rawAddress,
-                                            normalizedSender = existingThread?.normalizedSender ?: normalizedSender,
-                                            displayName = existingThread?.displayName ?: displayName,
-                                            category = if (isNewer) result.category.name else existingThread!!.category,
-                                            snippet = if (isNewer) {
-                                                body.replace('\n', ' ').trim()
-                                            } else {
-                                                existingThread!!.snippet
-                                            },
-                                            lastMessageAt = if (isNewer) timestamp else existingThread!!.lastMessageAt,
-                                            unreadCount = (existingThread?.unreadCount ?: 0) + 1,
-                                            isPinned = existingThread?.isPinned ?: false,
-                                            preferredSubId = if (subId > 0) {
-                                                subId
-                                            } else {
-                                                existingThread?.preferredSubId ?: -1
-                                            },
-                                            lastOtpCode = result.otpCode ?: existingThread?.lastOtpCode
-                                        )
-                                    )
-                                    db.messageDao().upsert(
-                                        MessageEntity(
-                                            smsId = smsId,
-                                            threadId = threadId,
-                                            address = address,
-                                            body = body,
-                                            timestamp = timestamp,
-                                            direction = SmsDirection.INCOMING.code,
-                                            status = DeliveryStatus.NONE.code,
-                                            isRead = false,
-                                            isStarred = false,
-                                            subId = subId,
-                                            category = result.category.name,
-                                            otpCode = result.otpCode,
-                                            matchReason = result.matchReason
-                                        )
-                                    )
-                                }
+                                upsertIncomingPreservingState(
+                                    db = db,
+                                    threadId = threadId,
+                                    address = address,
+                                    normalizedSender = normalizedSender,
+                                    displayName = displayName,
+                                    body = body,
+                                    timestamp = timestamp,
+                                    subId = subId,
+                                    smsId = smsId,
+                                    category = result.category,
+                                    otpCode = result.otpCode,
+                                    matchReason = result.matchReason
+                                )
                             }
                         },
                         processReminder = {
@@ -185,6 +155,64 @@ class SmsDeliverReceiver : BroadcastReceiver() {
             true to false
         } else {
             (normalizedSender !in prefs.mutedSenders) to prefs.otpAutoCopy
+        }
+
+        /**
+         * Atomically inserts an incoming SMS while preserving existing star/read flags and
+         * avoiding unread double-counting if the same `smsId` is delivered more than once.
+         */
+        internal suspend fun upsertIncomingPreservingState(
+            db: com.smartsmsplus.data.db.SmartSmsDatabase,
+            threadId: Long,
+            address: String,
+            normalizedSender: String,
+            displayName: String,
+            body: String,
+            timestamp: Long,
+            subId: Int,
+            smsId: Long,
+            category: Category,
+            otpCode: String?,
+            matchReason: String
+        ) {
+            db.withTransaction {
+                val existingMessage = db.messageDao().getById(smsId)
+                val existingThread = db.threadDao().getById(threadId)
+                val isNewer = existingThread == null || timestamp >= existingThread.lastMessageAt
+                val unreadDelta = if (existingMessage == null) 1 else 0
+                db.threadDao().upsert(
+                    ThreadEntity(
+                        threadId = threadId,
+                        rawAddress = if (isNewer) address else existingThread!!.rawAddress,
+                        normalizedSender = existingThread?.normalizedSender ?: normalizedSender,
+                        displayName = existingThread?.displayName ?: displayName,
+                        category = if (isNewer) category.name else existingThread!!.category,
+                        snippet = if (isNewer) body.replace('\n', ' ').trim() else existingThread!!.snippet,
+                        lastMessageAt = if (isNewer) timestamp else existingThread!!.lastMessageAt,
+                        unreadCount = (existingThread?.unreadCount ?: 0) + unreadDelta,
+                        isPinned = existingThread?.isPinned ?: false,
+                        preferredSubId = if (subId > 0) subId else (existingThread?.preferredSubId ?: -1),
+                        lastOtpCode = otpCode ?: existingThread?.lastOtpCode
+                    )
+                )
+                db.messageDao().upsert(
+                    MessageEntity(
+                        smsId = smsId,
+                        threadId = threadId,
+                        address = address,
+                        body = body,
+                        timestamp = timestamp,
+                        direction = SmsDirection.INCOMING.code,
+                        status = DeliveryStatus.NONE.code,
+                        isRead = existingMessage?.isRead ?: false,
+                        isStarred = existingMessage?.isStarred ?: false,
+                        subId = subId,
+                        category = category.name,
+                        otpCode = otpCode,
+                        matchReason = matchReason
+                    )
+                )
+            }
         }
 
         /**

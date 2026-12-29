@@ -302,10 +302,10 @@ interface MessageDao {
     @Query("SELECT DISTINCT threadId FROM messages WHERE status = 4")
     fun observeFailedThreadIds(): Flow<List<Long>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertAll(messages: List<MessageEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsert(message: MessageEntity)
 
     @Query("UPDATE messages SET status = :status WHERE smsId = :smsId")

@@ -72,12 +72,19 @@ class ReminderRepository(
                     ReminderTimeHints.appendMissingTimeNote(draft.details)
                 }
 
-                // Deduplicate repeat confirmation SMS carrying the same PNR/booking ID from the same sender.
-                val existingByRef = draft.referenceId?.let { ref ->
+                // Deduplicate repeat confirmation SMS carrying the same PNR/booking ID.
+                val sameRefAndType = draft.referenceId?.let { ref ->
                     reminderDao.findActiveByReferenceId(ref)
-                        .firstOrNull {
-                            it.type == draft.type.name && isSameOriginalSender(it, incomingSenderKey)
-                        }
+                        .filter { it.type == draft.type.name }
+                }.orEmpty()
+                val existingByRef = sameRefAndType.firstOrNull {
+                    isSameOriginalSender(it, incomingSenderKey)
+                }
+                if (existingByRef == null) {
+                    val hasDeletedSourceMatch = sameRefAndType.any {
+                        it.smsId != null && messageDao.getById(it.smsId) == null
+                    }
+                    if (hasDeletedSourceMatch) return@withContext false
                 }
 
                 if (existingByRef != null) {
