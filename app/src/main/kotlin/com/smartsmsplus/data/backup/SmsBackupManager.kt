@@ -26,8 +26,16 @@ data class SmsBackupExportSummary(
     val exportedCount: Int,
     val skippedExcludedCount: Int,
     val starredCount: Int,
-    val pinnedSenderCount: Int
+    val pinnedSenderCount: Int,
+    val unsyncedIncludedCount: Int = 0,
+    val hitRecordCap: Boolean = false
 )
+
+enum class ExportRowDisposition {
+    INCLUDE,
+    EXCLUDE_CATEGORY,
+    INCLUDE_UNSYNCED
+}
 
 data class SmsRestoreSummary(
     val restoredCount: Int,
@@ -70,10 +78,7 @@ class SmsBackupManager(
         kind = SmsBackupJobKind.EXPORT,
         label = "Exporting SMS backup…"
     ) { onProgress ->
-        exportToUri(uri, password, onProgress).map { s ->
-            "Exported ${s.exportedCount} SMS (${s.starredCount} starred, ${s.pinnedSenderCount} pinned). " +
-                "Excluded ${s.skippedExcludedCount} OTP/Promo/Spam."
-        }
+        exportToUri(uri, password, onProgress).map { formatExportMessage(it) }
     }
 
     fun startRestore(uri: Uri, password: String): Boolean = jobRunner.start(
@@ -99,12 +104,16 @@ class SmsBackupManager(
                 "SMS permission is required to export messages."
             }
 
-            // Ensure every provider SMS has a current Room category so OTP/Promotions/Spam are reliably excluded.
+            // Ensure every provider SMS has a current Room category so OTP/Promotions/Spam are excluded.
             smsSync.syncInbox(forceFull = false)
-
-            val metaById = messageDao.getBackupMetaRows().associateBy { it.smsId }
+            var metaById = messageDao.getBackupMetaRows().associateBy { it.smsId }
+            if (hasUnsyncedProviderRows(metaById)) {
+                smsSync.syncInbox(forceFull = false)
+                metaById = messageDao.getBackupMetaRows().associateBy { it.smsId }
+            }
             val pinnedSenders = threadDao.getPinnedNormalizedSenders().toHashSet()
             var skippedExcluded = 0
+            var unsyncedIncluded = 0
 
             val projection = arrayOf(
                 Telephony.Sms._ID,
@@ -135,10 +144,14 @@ class SmsBackupManager(
                         seen++
                         val smsId = c.getLong(cols.idIdx)
                         val meta = metaById[smsId]
-                        if (meta == null || !SmsBackupCodec.shouldIncludeCategory(meta.category)) {
-                            skippedExcluded++
-                            onProgress(SmsBackupProgress(seen, total))
-                            continue
+                        when (classifyExportRow(meta?.category)) {
+                            ExportRowDisposition.EXCLUDE_CATEGORY -> {
+                                skippedExcluded++
+                                onProgress(SmsBackupProgress(seen, total))
+                                continue
+                            }
+                            ExportRowDisposition.INCLUDE_UNSYNCED -> unsyncedIncluded++
+                            ExportRowDisposition.INCLUDE -> Unit
                         }
                         val address = c.getString(cols.addrIdx).orEmpty()
                         val normalizedSender = DisplayFormatters.normalizeSenderKey(address)
@@ -151,7 +164,7 @@ class SmsBackupManager(
                                 read = c.getInt(cols.readIdx) == 1,
                                 seen = c.getInt(cols.seenIdx) == 1,
                                 status = c.getInt(cols.statusIdx),
-                                isStarred = meta.isStarred,
+                                isStarred = meta?.isStarred == true,
                                 isPinned = normalizedSender in pinnedSenders
                             )
                         )
@@ -178,7 +191,9 @@ class SmsBackupManager(
                 exportedCount = completed.totalCount,
                 skippedExcludedCount = skippedExcluded,
                 starredCount = completed.starredCount,
-                pinnedSenderCount = completed.pinnedSenderCount
+                pinnedSenderCount = completed.pinnedSenderCount,
+                unsyncedIncludedCount = unsyncedIncluded,
+                hitRecordCap = completed.hitRecordCap
             )
         }.onFailure { err ->
             if (err is kotlinx.coroutines.CancellationException) throw err
@@ -358,6 +373,28 @@ class SmsBackupManager(
         val pinnedSenders: MutableSet<String> = LinkedHashSet()
     }
 
+    private fun hasUnsyncedProviderRows(
+        metaById: Map<Long, com.smartsmsplus.data.db.MessageBackupMetaRow>
+    ): Boolean {
+        val cursor = runCatching {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                arrayOf(Telephony.Sms._ID),
+                null,
+                null,
+                null
+            )
+        }.getOrNull() ?: return false
+        return cursor.use { c ->
+            val idIdx = c.getColumnIndex(Telephony.Sms._ID)
+            if (idIdx < 0) return@use false
+            while (c.moveToNext()) {
+                if (c.getLong(idIdx) !in metaById) return@use true
+            }
+            false
+        }
+    }
+
     private fun validateUriFileSize(uri: Uri) {
         val reportedSize = runCatching {
             context.contentResolver.query(
@@ -383,6 +420,24 @@ class SmsBackupManager(
         internal const val EXPORT_TEMP_SUFFIX = ".smssms"
         internal const val RESTORE_TEMP_PREFIX = "sms_restore_"
         internal const val RESTORE_TEMP_SUFFIX = ".ndjson"
+
+        internal fun classifyExportRow(category: String?): ExportRowDisposition = when {
+            category == null -> ExportRowDisposition.INCLUDE_UNSYNCED
+            !SmsBackupCodec.shouldIncludeCategory(category) -> ExportRowDisposition.EXCLUDE_CATEGORY
+            else -> ExportRowDisposition.INCLUDE
+        }
+
+        internal fun formatExportMessage(summary: SmsBackupExportSummary): String = buildString {
+            append("Exported ${summary.exportedCount} SMS ")
+            append("(${summary.starredCount} starred, ${summary.pinnedSenderCount} pinned). ")
+            append("Excluded ${summary.skippedExcludedCount} OTP/promotions/spam.")
+            if (summary.unsyncedIncludedCount > 0) {
+                append(" Included ${summary.unsyncedIncludedCount} not-yet-synced SMS.")
+            }
+            if (summary.hitRecordCap) {
+                append(" Reached the ${SmsBackupCodec.MAX_SMS_RECORDS}-message cap.")
+            }
+        }
 
         internal fun cleanupLeftoverTempFiles(cacheDir: File): Int {
             val stale = cacheDir.listFiles()?.filter { file ->

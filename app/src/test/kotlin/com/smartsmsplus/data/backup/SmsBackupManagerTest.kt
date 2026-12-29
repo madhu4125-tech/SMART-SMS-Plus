@@ -77,6 +77,31 @@ class SmsBackupManagerTest {
         }
     }
 
+    @Test
+    fun classifyExportRowAndFormatMessageReportCompletenessClearly() {
+        assertEquals(ExportRowDisposition.INCLUDE, SmsBackupManager.classifyExportRow("PERSONAL"))
+        assertEquals(ExportRowDisposition.INCLUDE, SmsBackupManager.classifyExportRow("TRANSACTIONS"))
+        assertEquals(ExportRowDisposition.INCLUDE, SmsBackupManager.classifyExportRow("OTHERS"))
+        assertEquals(ExportRowDisposition.EXCLUDE_CATEGORY, SmsBackupManager.classifyExportRow("OTP"))
+        assertEquals(ExportRowDisposition.EXCLUDE_CATEGORY, SmsBackupManager.classifyExportRow("PROMOTIONS"))
+        assertEquals(ExportRowDisposition.EXCLUDE_CATEGORY, SmsBackupManager.classifyExportRow("SPAM"))
+        assertEquals(ExportRowDisposition.INCLUDE_UNSYNCED, SmsBackupManager.classifyExportRow(null))
+
+        val msg = SmsBackupManager.formatExportMessage(
+            SmsBackupExportSummary(
+                exportedCount = 100_000,
+                skippedExcludedCount = 250,
+                starredCount = 12,
+                pinnedSenderCount = 3,
+                unsyncedIncludedCount = 4,
+                hitRecordCap = true
+            )
+        )
+        assertTrue(msg.contains("Excluded 250 OTP/promotions/spam"))
+        assertTrue(msg.contains("Included 4 not-yet-synced SMS"))
+        assertTrue(msg.contains("Reached the 100000-message cap"))
+    }
+
     private fun leftoverExports(dir: File): List<File> =
         dir.listFiles()?.filter { it.name.startsWith(SmsBackupManager.EXPORT_TEMP_PREFIX) }.orEmpty()
 }

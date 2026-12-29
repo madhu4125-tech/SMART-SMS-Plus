@@ -111,7 +111,8 @@ internal fun SmsBackupSection(
     Text(
         text = "Manual local backup for switching phones or resetting. Encrypted with your password " +
             "(min ${SmsBackupCodec.MIN_PASSWORD_LENGTH} characters). Runs in the background with a progress " +
-            "notification even if you leave this screen. Excludes OTP, Promotions, and Spam. " +
+            "notification even if you leave this screen. OTP, promotions, and spam messages are never backed up. " +
+            "Up to ${SmsBackupCodec.MAX_SMS_RECORDS} messages are saved per file. " +
             "Rules & settings are backed up separately above.",
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant

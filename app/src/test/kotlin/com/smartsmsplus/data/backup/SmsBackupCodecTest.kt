@@ -192,4 +192,38 @@ class SmsBackupCodecTest {
         assertTrue(runCatching { SmsBackupCodec.validateBackupFileSize(SmsBackupCodec.MAX_ENCRYPTED_BYTES) }.isSuccess)
         assertTrue(runCatching { SmsBackupCodec.validateBackupFileSize(SmsBackupCodec.MAX_ENCRYPTED_BYTES + 1L) }.isFailure)
     }
+
+    @Test
+    fun stopsCleanlyAndReportsCapWhenRecordLimitReached() {
+        val records = (1..4).map { idx ->
+            SmsBackupRecord("9876543210", "Msg $idx", 1_000L + idx, 1, true, true, -1)
+        }
+        val out = ByteArrayOutputStream()
+        val exportPreview = SmsBackupCodec.encodeStream(
+            output = out,
+            password = "secret",
+            exportedAt = 1_000L,
+            records = records.asSequence(),
+            iterations = 2_000,
+            maxRecords = 2
+        )
+
+        assertEquals(2, exportPreview.totalCount)
+        assertTrue(exportPreview.hitRecordCap)
+
+        val tempFile = File.createTempFile("sms_capped_", ".ndjson")
+        try {
+            val decodedPreview = SmsBackupCodec.decryptAndVerify(
+                ByteArrayInputStream(out.toByteArray()),
+                password = "secret",
+                verifiedPlaintextFile = tempFile
+            ).getOrThrow()
+            assertEquals(2, decodedPreview.totalCount)
+            val decoded = mutableListOf<SmsBackupRecord>()
+            SmsBackupCodec.readVerifiedRecords(tempFile) { decoded.add(it) }
+            assertEquals(listOf("Msg 1", "Msg 2"), decoded.map { it.body })
+        } finally {
+            tempFile.delete()
+        }
+    }
 }

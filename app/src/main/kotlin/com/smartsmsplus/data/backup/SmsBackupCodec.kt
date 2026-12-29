@@ -43,7 +43,8 @@ data class SmsBackupPreview(
     val starredCount: Int,
     val pinnedSenderCount: Int,
     val exportedAt: Long,
-    val excludedCategories: List<String> = emptyList()
+    val excludedCategories: List<String> = emptyList(),
+    val hitRecordCap: Boolean = false
 )
 
 /**
@@ -105,6 +106,7 @@ object SmsBackupCodec {
         exportedAt: Long,
         records: Sequence<SmsBackupRecord>,
         iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
+        maxRecords: Int = MAX_SMS_RECORDS,
         onRecordWritten: (Int) -> Unit = {}
     ): SmsBackupPreview {
         validatePassword(password)
@@ -129,7 +131,7 @@ object SmsBackupCodec {
         CipherOutputStream(output, cipher).use { cipherOut ->
             GZIPOutputStream(cipherOut).use { gzipOut ->
                 BufferedWriter(OutputStreamWriter(gzipOut, Charsets.UTF_8)).use { writer ->
-                    writeNdjsonRecords(writer, exportedAt, records, stats, onRecordWritten)
+                    writeNdjsonRecords(writer, exportedAt, records, stats, maxRecords, onRecordWritten)
                 }
             }
         }
@@ -142,6 +144,7 @@ object SmsBackupCodec {
         exportedAt: Long,
         records: Sequence<SmsBackupRecord>,
         stats: PayloadAccumulator,
+        maxRecords: Int,
         onRecordWritten: (Int) -> Unit
     ) {
         val meta = JSONObject().apply {
@@ -153,9 +156,10 @@ object SmsBackupCodec {
         writer.write(meta.toString())
         writer.newLine()
 
-        records.forEach { rec ->
-            require(stats.count < MAX_SMS_RECORDS) {
-                "Too many messages in backup (max $MAX_SMS_RECORDS)."
+        for (rec in records) {
+            if (stats.count >= maxRecords) {
+                stats.hitRecordCap = true
+                break
             }
             writer.write(serializeRecord(rec).toString())
             writer.newLine()
@@ -346,6 +350,7 @@ object SmsBackupCodec {
     private class PayloadAccumulator(var exportedAt: Long) {
         val excluded = ArrayList<String>()
         var count = 0
+        var hitRecordCap = false
         private var starredCount = 0
         private val pinnedSenders = HashSet<String>()
 
@@ -362,7 +367,8 @@ object SmsBackupCodec {
             starredCount = starredCount,
             pinnedSenderCount = pinnedSenders.size,
             exportedAt = exportedAt,
-            excludedCategories = if (excluded.isEmpty()) EXCLUDED_CATEGORIES.sorted() else excluded
+            excludedCategories = if (excluded.isEmpty()) EXCLUDED_CATEGORIES.sorted() else excluded,
+            hitRecordCap = hitRecordCap
         )
     }
 
