@@ -27,10 +27,13 @@ class ContactResolver(private val context: Context) {
         if (trimmed.isEmpty()) return false
         savedCache[trimmed]?.let { return it }
 
-        if (!RuleEngine.looksNumericAddress(trimmed) || !hasPermission()) {
+        if (!RuleEngine.looksNumericAddress(trimmed)) {
             savedCache[trimmed] = false
             return false
         }
+        // Do not cache a negative result while contacts permission is missing, otherwise saved
+        // contacts stay "unknown" after the permission is granted later.
+        if (!hasPermission()) return false
 
         val name = queryContactName(trimmed)
         val saved = name != null
@@ -58,7 +61,10 @@ class ContactResolver(private val context: Context) {
         }
 
         val cleaned = DisplayFormatters.cleanSenderDisplay(trimmed)
-        nameCache[trimmed] = cleaned
+        // Only cache the fallback name when it cannot change after a permission grant.
+        if (!RuleEngine.looksNumericAddress(trimmed) || hasPermission()) {
+            nameCache[trimmed] = cleaned
+        }
         return cleaned
     }
 
