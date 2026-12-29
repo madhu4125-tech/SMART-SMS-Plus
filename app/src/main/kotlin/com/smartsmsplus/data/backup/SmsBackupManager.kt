@@ -85,7 +85,8 @@ class SmsBackupManager(
                 "${Telephony.Sms.DATE} ASC"
             ) ?: error("Could not read messages from Android SMS provider.")
 
-            val preview = cursor.use { c ->
+            var preview: SmsBackupPreview? = null
+            cursor.use { c ->
                 val total = c.count
                 val cols = ExportColumns(c)
                 var seen = 0
@@ -119,22 +120,29 @@ class SmsBackupManager(
                     }
                 }
 
-                context.contentResolver.openOutputStream(uri)?.use { stream ->
-                    SmsBackupCodec.encodeStream(
+                // Only copy to the user-selected URI after encoding completes cleanly.
+                writeToTempThenCopy(
+                    cacheDir = context.cacheDir,
+                    openDestination = { context.contentResolver.openOutputStream(uri) }
+                ) { stream ->
+                    preview = SmsBackupCodec.encodeStream(
                         output = stream,
                         password = password,
                         exportedAt = nowProvider(),
                         records = recordSeq
                     )
-                } ?: error("Could not open destination file for writing.")
+                }
             }
 
+            val completed = requireNotNull(preview) { "Backup encoding did not complete." }
             SmsBackupExportSummary(
-                exportedCount = preview.totalCount,
+                exportedCount = completed.totalCount,
                 skippedExcludedCount = skippedExcluded,
-                starredCount = preview.starredCount,
-                pinnedSenderCount = preview.pinnedSenderCount
+                starredCount = completed.starredCount,
+                pinnedSenderCount = completed.pinnedSenderCount
             )
+        }.onFailure { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
         }
     }
 
@@ -311,5 +319,27 @@ class SmsBackupManager(
 
     companion object {
         private const val BATCH_SIZE = 200
+        internal const val EXPORT_TEMP_PREFIX = "sms_export_"
+        internal const val EXPORT_TEMP_SUFFIX = ".smssms"
+
+        internal fun writeToTempThenCopy(
+            cacheDir: File,
+            openDestination: () -> java.io.OutputStream?,
+            writePayload: (java.io.OutputStream) -> Unit
+        ) {
+            val tempFile = File.createTempFile(EXPORT_TEMP_PREFIX, EXPORT_TEMP_SUFFIX, cacheDir)
+            try {
+                tempFile.outputStream().buffered().use { stream ->
+                    writePayload(stream)
+                }
+                val dest = openDestination() ?: error("Could not open destination file for writing.")
+                dest.use { out ->
+                    tempFile.inputStream().buffered().use { inp -> inp.copyTo(out) }
+                    out.flush()
+                }
+            } finally {
+                tempFile.delete()
+            }
+        }
     }
 }
