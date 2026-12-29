@@ -27,9 +27,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
@@ -55,6 +57,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -84,6 +87,7 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -133,6 +137,7 @@ fun ConversationScreen(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var showWhyDialog by remember { mutableStateOf(false) }
+    var showSenderDetailsDialog by remember { mutableStateOf(false) }
     var activeMessageActions by remember { mutableStateOf<SmsMessage?>(null) }
     var partialCopyMessage by remember { mutableStateOf<SmsMessage?>(null) }
     var deleteConfirmMessage by remember { mutableStateOf<SmsMessage?>(null) }
@@ -216,7 +221,8 @@ fun ConversationScreen(
                     onTogglePin = onTogglePin,
                     onToggleMute = onToggleMute,
                     onShowMoveDialog = { showMoveDialog = true },
-                    onShowWhyDialog = { showWhyDialog = true }
+                    onShowWhyDialog = { showWhyDialog = true },
+                    onShowSenderDetails = { showSenderDetailsDialog = true }
                 )
             }
         }
@@ -412,6 +418,24 @@ fun ConversationScreen(
         )
     }
 
+    SenderDetailsDialog(
+        visible = showSenderDetailsDialog,
+        thread = thread,
+        messages = state.messages,
+        activeSims = state.activeSims,
+        isMuted = state.isMuted,
+        onCopySender = { value ->
+            clipboardManager.setText(AnnotatedString(value))
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    "Copied $value",
+                    duration = SnackbarDuration.Short
+                )
+            }
+        },
+        onDismiss = { showSenderDetailsDialog = false }
+    )
+
     reminderDraft?.let { draft ->
         ReminderEditorDialog(
             initial = draft,
@@ -436,7 +460,8 @@ private fun ConversationTopBar(
     onTogglePin: () -> Unit,
     onToggleMute: () -> Unit,
     onShowMoveDialog: () -> Unit,
-    onShowWhyDialog: () -> Unit
+    onShowWhyDialog: () -> Unit,
+    onShowSenderDetails: () -> Unit
 ) {
     val context = LocalContext.current
     TopAppBar(
@@ -449,7 +474,13 @@ private fun ConversationTopBar(
             }
         },
         title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(enabled = thread != null, onClick = onShowSenderDetails)
+                    .padding(end = 6.dp, top = 2.dp, bottom = 2.dp)
+            ) {
                 MonogramAvatar(
                     displayName = thread?.displayName ?: "SMS",
                     category = thread?.category ?: Category.PERSONAL,
@@ -478,7 +509,7 @@ private fun ConversationTopBar(
                     }
                     if (thread != null) {
                         Text(
-                            text = "${thread.category.displayName} · Raw ID: ${thread.rawAddress}",
+                            text = "${thread.category.displayName} · ${thread.rawAddress}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -692,6 +723,160 @@ private fun WhyMessageDialog(
             }
         }
     )
+}
+
+@Composable
+private fun SenderDetailsDialog(
+    visible: Boolean,
+    thread: com.smartsmsplus.domain.model.ThreadSummary?,
+    messages: List<SmsMessage>,
+    activeSims: List<SimInfo>,
+    isMuted: Boolean,
+    onCopySender: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (!visible || thread == null) return
+    val context = LocalContext.current
+    val isNumeric = RuleEngine.looksNumericAddress(thread.rawAddress)
+    val matchedSim = if (thread.preferredSubId > 0) {
+        activeSims.firstOrNull { it.subId == thread.preferredSubId }
+    } else {
+        null
+    }
+    val latestReason = messages.lastOrNull { it.direction == SmsDirection.INCOMING }?.matchReason
+    val statusParts = buildList {
+        add(thread.category.displayName)
+        if (thread.isPinned) add("Pinned")
+        if (isMuted) add("Muted")
+    }
+    val messageLabel = if (messages.size == 1) "1 message" else "${messages.size} messages"
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MonogramAvatar(
+                    displayName = thread.displayName,
+                    category = thread.category,
+                    size = 52.dp,
+                    isPinned = thread.isPinned,
+                    rawAddress = thread.rawAddress
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    SelectionContainer {
+                        Text(
+                            text = thread.displayName,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = statusParts.joinToString(" · "),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SenderDetailRow(
+                        label = if (isNumeric) "Phone number" else "Sender ID",
+                        value = thread.rawAddress,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { onCopySender(thread.rawAddress) }) {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = "Copy",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (thread.normalizedSender != thread.rawAddress) {
+                    SenderDetailRow(
+                        label = "Normalized key",
+                        value = thread.normalizedSender
+                    )
+                }
+                if (matchedSim != null) {
+                    SenderDetailRow(
+                        label = "SIM",
+                        value = matchedSim.displayLabel
+                    )
+                }
+                SenderDetailRow(
+                    label = "Conversation",
+                    value = messageLabel
+                )
+                if (!latestReason.isNullOrBlank()) {
+                    SenderDetailRow(
+                        label = "Category reason",
+                        value = latestReason
+                    )
+                }
+            }
+        },
+        dismissButton = if (isNumeric) {
+            {
+                TextButton(
+                    onClick = {
+                        val dialable = DisplayFormatters.formatDialableNumber(thread.rawAddress)
+                        if (dialable.isNotEmpty()) {
+                            val dialIntent = Intent(
+                                Intent.ACTION_DIAL,
+                                Uri.fromParts("tel", dialable, null)
+                            )
+                            runCatching { context.startActivity(dialIntent) }
+                        }
+                    }
+                ) {
+                    Text("Call")
+                }
+            }
+        } else {
+            null
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
+}
+
+@Composable
+private fun SenderDetailRow(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        SelectionContainer {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
 }
 
 @Composable
