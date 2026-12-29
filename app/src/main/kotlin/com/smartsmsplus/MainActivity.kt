@@ -399,7 +399,16 @@ class MainActivity : ComponentActivity() {
                                 )
                             },
                             onExportBackup = { uri -> container.backupManager.exportToUri(uri) },
-                            onImportBackup = { uri -> container.backupManager.importFromUri(uri) }
+                            onImportBackup = { uri -> container.backupManager.importFromUri(uri) },
+                            onExportSmsBackup = { uri, password, onProgress ->
+                                container.smsBackupManager.exportToUri(uri, password, onProgress)
+                            },
+                            onPreviewSmsBackup = { uri, password ->
+                                container.smsBackupManager.previewFromUri(uri, password)
+                            },
+                            onRestoreSmsBackup = { uri, password, onProgress ->
+                                container.smsBackupManager.restoreFromUri(uri, password, onProgress)
+                            }
                         )
                     }
                 }

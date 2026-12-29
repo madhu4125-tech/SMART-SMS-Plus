@@ -64,6 +64,14 @@ class AppContainer(context: Context) {
         ruleEngine = ruleEngine
     )
 
+    val smsBackupManager: com.smartsmsplus.data.backup.SmsBackupManager =
+        com.smartsmsplus.data.backup.SmsBackupManager(
+            context = appContext,
+            threadDao = database.threadDao(),
+            messageDao = database.messageDao(),
+            smsSync = smsSync
+        )
+
     private val smsSender: SmsSender = SmsSender(
         context = appContext,
         threadDao = database.threadDao(),

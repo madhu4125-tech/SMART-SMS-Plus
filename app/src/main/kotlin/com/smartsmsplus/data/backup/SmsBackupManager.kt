@@ -1,0 +1,315 @@
+package com.smartsmsplus.data.backup
+
+import android.Manifest
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Telephony
+import androidx.core.content.ContextCompat
+import com.smartsmsplus.data.db.MessageDao
+import com.smartsmsplus.data.db.ThreadDao
+import com.smartsmsplus.data.telephony.TelephonySmsSync
+import com.smartsmsplus.domain.model.DisplayFormatters
+import com.smartsmsplus.sms.DefaultSmsHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+data class SmsBackupProgress(
+    val processed: Int,
+    val total: Int
+)
+
+data class SmsBackupExportSummary(
+    val exportedCount: Int,
+    val skippedExcludedCount: Int,
+    val starredCount: Int,
+    val pinnedSenderCount: Int
+)
+
+data class SmsRestoreSummary(
+    val restoredCount: Int,
+    val skippedDuplicates: Int,
+    val failedCount: Int,
+    val starredRestored: Int,
+    val pinnedRestored: Int
+)
+
+class SmsBackupManager(
+    private val context: Context,
+    private val threadDao: ThreadDao,
+    private val messageDao: MessageDao,
+    private val smsSync: TelephonySmsSync,
+    private val isDefaultSmsApp: () -> Boolean = { DefaultSmsHelper.isDefaultSmsApp(context) },
+    private val hasReadSmsPermission: () -> Boolean = {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) ==
+            PackageManager.PERMISSION_GRANTED
+    },
+    private val nowProvider: () -> Long = { System.currentTimeMillis() }
+) {
+    suspend fun exportToUri(
+        uri: Uri,
+        password: String,
+        onProgress: (SmsBackupProgress) -> Unit = {}
+    ): Result<SmsBackupExportSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            SmsBackupCodec.validatePassword(password)
+            check(hasReadSmsPermission()) {
+                "SMS permission is required to export messages."
+            }
+
+            // Ensure every provider SMS has a current Room category so OTP/Promotions/Spam are reliably excluded.
+            smsSync.syncInbox(forceFull = false)
+
+            val metaById = messageDao.getBackupMetaRows().associateBy { it.smsId }
+            val pinnedSenders = threadDao.getPinnedNormalizedSenders().toHashSet()
+            var skippedExcluded = 0
+
+            val projection = arrayOf(
+                Telephony.Sms._ID,
+                Telephony.Sms.ADDRESS,
+                Telephony.Sms.BODY,
+                Telephony.Sms.DATE,
+                Telephony.Sms.TYPE,
+                Telephony.Sms.READ,
+                Telephony.Sms.SEEN,
+                Telephony.Sms.STATUS
+            )
+            val cursor = context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${Telephony.Sms.DATE} ASC"
+            ) ?: error("Could not read messages from Android SMS provider.")
+
+            val preview = cursor.use { c ->
+                val total = c.count
+                val cols = ExportColumns(c)
+                var seen = 0
+
+                val recordSeq = sequence {
+                    while (c.moveToNext()) {
+                        seen++
+                        val smsId = c.getLong(cols.idIdx)
+                        val meta = metaById[smsId]
+                        if (meta == null || !SmsBackupCodec.shouldIncludeCategory(meta.category)) {
+                            skippedExcluded++
+                            onProgress(SmsBackupProgress(seen, total))
+                            continue
+                        }
+                        val address = c.getString(cols.addrIdx).orEmpty()
+                        val normalizedSender = DisplayFormatters.normalizeSenderKey(address)
+                        yield(
+                            SmsBackupRecord(
+                                address = address,
+                                body = c.getString(cols.bodyIdx).orEmpty(),
+                                date = c.getLong(cols.dateIdx),
+                                type = c.getInt(cols.typeIdx),
+                                read = c.getInt(cols.readIdx) == 1,
+                                seen = c.getInt(cols.seenIdx) == 1,
+                                status = c.getInt(cols.statusIdx),
+                                isStarred = meta.isStarred,
+                                isPinned = normalizedSender in pinnedSenders
+                            )
+                        )
+                        onProgress(SmsBackupProgress(seen, total))
+                    }
+                }
+
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    SmsBackupCodec.encodeStream(
+                        output = stream,
+                        password = password,
+                        exportedAt = nowProvider(),
+                        records = recordSeq
+                    )
+                } ?: error("Could not open destination file for writing.")
+            }
+
+            SmsBackupExportSummary(
+                exportedCount = preview.totalCount,
+                skippedExcludedCount = skippedExcluded,
+                starredCount = preview.starredCount,
+                pinnedSenderCount = preview.pinnedSenderCount
+            )
+        }
+    }
+
+    suspend fun previewFromUri(
+        uri: Uri,
+        password: String
+    ): Result<SmsBackupPreview> = withContext(Dispatchers.IO) {
+        runCatching {
+            SmsBackupCodec.validatePassword(password)
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                SmsBackupCodec.decryptAndVerify(stream, password).getOrThrow()
+            } ?: error("Could not open backup file for reading.")
+        }
+    }
+
+    suspend fun restoreFromUri(
+        uri: Uri,
+        password: String,
+        onProgress: (SmsBackupProgress) -> Unit = {}
+    ): Result<SmsRestoreSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            SmsBackupCodec.validatePassword(password)
+            check(isDefaultSmsApp()) {
+                "Set SMART SMS+ as default SMS app to restore SMS messages."
+            }
+
+            val tempFile = File.createTempFile("sms_restore_", ".ndjson", context.cacheDir)
+            try {
+                // Fully decrypt & verify GCM authentication tag BEFORE inserting anything into the inbox.
+                val preview = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    SmsBackupCodec.decryptAndVerify(stream, password, tempFile).getOrThrow()
+                } ?: error("Could not open backup file for reading.")
+
+                val existingDigests = loadExistingProviderDigests()
+                val stats = applyRestoreRecords(tempFile, preview.totalCount, existingDigests, onProgress)
+
+                if (stats.restored > 0) {
+                    smsSync.syncInbox(forceFull = false)
+                }
+                if (stats.starredIds.isNotEmpty()) {
+                    stats.starredIds.chunked(BATCH_SIZE).forEach { chunk ->
+                        messageDao.setStarredByIds(chunk, true)
+                    }
+                }
+                if (stats.pinnedSenders.isNotEmpty()) {
+                    stats.pinnedSenders.chunked(BATCH_SIZE).forEach { chunk ->
+                        threadDao.setPinnedByNormalizedSenders(chunk)
+                    }
+                }
+
+                SmsRestoreSummary(
+                    restoredCount = stats.restored,
+                    skippedDuplicates = stats.skippedDuplicates,
+                    failedCount = stats.failed,
+                    starredRestored = stats.starredIds.size,
+                    pinnedRestored = stats.pinnedSenders.size
+                )
+            } finally {
+                tempFile.delete()
+            }
+        }
+    }
+
+    private fun applyRestoreRecords(
+        plaintextFile: File,
+        totalCount: Int,
+        existingDigests: MutableMap<String, Long>,
+        onProgress: (SmsBackupProgress) -> Unit
+    ): RestoreStats {
+        val stats = RestoreStats()
+        var processed = 0
+        SmsBackupCodec.readVerifiedRecords(plaintextFile) { rec ->
+            processed++
+            if (rec.isPinned) {
+                stats.pinnedSenders.add(DisplayFormatters.normalizeSenderKey(rec.address))
+            }
+            val digest = SmsBackupCodec.dedupDigest(rec.address, rec.date, rec.type, rec.body)
+            val existingId = existingDigests[digest]
+            if (existingId != null) {
+                stats.skippedDuplicates++
+                if (rec.isStarred && existingId > 0L) {
+                    stats.starredIds.add(existingId)
+                }
+            } else {
+                val insertedId = insertSmsIntoProvider(rec)
+                if (insertedId != null) {
+                    existingDigests[digest] = insertedId
+                    stats.restored++
+                    if (rec.isStarred && insertedId > 0L) {
+                        stats.starredIds.add(insertedId)
+                    }
+                } else {
+                    stats.failed++
+                }
+            }
+            onProgress(SmsBackupProgress(processed, totalCount))
+        }
+        return stats
+    }
+
+    private fun insertSmsIntoProvider(rec: SmsBackupRecord): Long? {
+        val values = ContentValues().apply {
+            put(Telephony.Sms.ADDRESS, rec.address)
+            put(Telephony.Sms.BODY, rec.body)
+            put(Telephony.Sms.DATE, rec.date)
+            put(Telephony.Sms.TYPE, rec.type)
+            put(Telephony.Sms.READ, if (rec.read) 1 else 0)
+            put(Telephony.Sms.SEEN, if (rec.seen) 1 else 0)
+            if (rec.status != -1) {
+                put(Telephony.Sms.STATUS, rec.status)
+            }
+        }
+        val uri = runCatching {
+            context.contentResolver.insert(Telephony.Sms.CONTENT_URI, values)
+        }.getOrNull() ?: return null
+        return runCatching { ContentUris.parseId(uri) }.getOrNull()?.takeIf { it > 0L }
+    }
+
+    private fun loadExistingProviderDigests(): MutableMap<String, Long> {
+        val map = HashMap<String, Long>()
+        val cursor = runCatching {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                arrayOf(
+                    Telephony.Sms._ID,
+                    Telephony.Sms.ADDRESS,
+                    Telephony.Sms.DATE,
+                    Telephony.Sms.TYPE,
+                    Telephony.Sms.BODY
+                ),
+                null,
+                null,
+                null
+            )
+        }.getOrNull() ?: return map
+
+        cursor.use { c ->
+            val idIdx = c.getColumnIndexOrThrow(Telephony.Sms._ID)
+            val addrIdx = c.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
+            val dateIdx = c.getColumnIndexOrThrow(Telephony.Sms.DATE)
+            val typeIdx = c.getColumnIndexOrThrow(Telephony.Sms.TYPE)
+            val bodyIdx = c.getColumnIndexOrThrow(Telephony.Sms.BODY)
+            while (c.moveToNext()) {
+                val digest = SmsBackupCodec.dedupDigest(
+                    address = c.getString(addrIdx).orEmpty(),
+                    date = c.getLong(dateIdx),
+                    type = c.getInt(typeIdx),
+                    body = c.getString(bodyIdx).orEmpty()
+                )
+                map.putIfAbsent(digest, c.getLong(idIdx))
+            }
+        }
+        return map
+    }
+
+    private class ExportColumns(c: android.database.Cursor) {
+        val idIdx = c.getColumnIndexOrThrow(Telephony.Sms._ID)
+        val addrIdx = c.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
+        val bodyIdx = c.getColumnIndexOrThrow(Telephony.Sms.BODY)
+        val dateIdx = c.getColumnIndexOrThrow(Telephony.Sms.DATE)
+        val typeIdx = c.getColumnIndexOrThrow(Telephony.Sms.TYPE)
+        val readIdx = c.getColumnIndexOrThrow(Telephony.Sms.READ)
+        val seenIdx = c.getColumnIndexOrThrow(Telephony.Sms.SEEN)
+        val statusIdx = c.getColumnIndexOrThrow(Telephony.Sms.STATUS)
+    }
+
+    private class RestoreStats {
+        var restored: Int = 0
+        var skippedDuplicates: Int = 0
+        var failed: Int = 0
+        val starredIds: MutableSet<Long> = LinkedHashSet()
+        val pinnedSenders: MutableSet<String> = LinkedHashSet()
+    }
+
+    companion object {
+        private const val BATCH_SIZE = 200
+    }
+}

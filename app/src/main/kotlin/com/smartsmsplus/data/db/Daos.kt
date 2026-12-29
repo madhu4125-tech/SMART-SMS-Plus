@@ -64,6 +64,12 @@ interface ThreadDao {
     @Query("UPDATE threads SET isPinned = :isPinned WHERE threadId = :threadId")
     suspend fun setPinned(threadId: Long, isPinned: Boolean)
 
+    @Query("SELECT normalizedSender FROM threads WHERE isPinned = 1")
+    suspend fun getPinnedNormalizedSenders(): List<String>
+
+    @Query("UPDATE threads SET isPinned = 1 WHERE normalizedSender IN (:senders)")
+    suspend fun setPinnedByNormalizedSenders(senders: List<String>)
+
     @Query("UPDATE threads SET preferredSubId = :subId WHERE threadId = :threadId")
     suspend fun setPreferredSubId(threadId: Long, subId: Int)
 
@@ -121,8 +127,17 @@ data class ThreadDisplayName(
     val displayName: String
 )
 
+data class MessageBackupMetaRow(
+    val smsId: Long,
+    val category: String,
+    val isStarred: Boolean
+)
+
 @Dao
 interface MessageDao {
+    @Query("SELECT smsId, category, isStarred FROM messages WHERE smsId > 0")
+    suspend fun getBackupMetaRows(): List<MessageBackupMetaRow>
+
     @Query(
         """
         SELECT * FROM messages

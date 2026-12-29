@@ -50,6 +50,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.smartsmsplus.BuildConfig
 import com.smartsmsplus.data.backup.RestoreSummary
+import com.smartsmsplus.data.backup.SmsBackupExportSummary
+import com.smartsmsplus.data.backup.SmsBackupPreview
+import com.smartsmsplus.data.backup.SmsBackupProgress
+import com.smartsmsplus.data.backup.SmsRestoreSummary
 import com.smartsmsplus.data.prefs.UserPrefs
 import com.smartsmsplus.data.updater.GitHubUpdater
 import com.smartsmsplus.data.updater.ReleaseInfo
@@ -80,7 +84,10 @@ fun SettingsScreen(
     onPreviewCleanup: suspend (RetentionConfig) -> Int,
     onRunCleanupNow: suspend () -> Result<Int>,
     onExportBackup: suspend (Uri) -> Result<RestoreSummary>,
-    onImportBackup: suspend (Uri) -> Result<RestoreSummary>
+    onImportBackup: suspend (Uri) -> Result<RestoreSummary>,
+    onExportSmsBackup: suspend (Uri, String, (SmsBackupProgress) -> Unit) -> Result<SmsBackupExportSummary>,
+    onPreviewSmsBackup: suspend (Uri, String) -> Result<SmsBackupPreview>,
+    onRestoreSmsBackup: suspend (Uri, String, (SmsBackupProgress) -> Unit) -> Result<SmsRestoreSummary>
 ) {
     val context = LocalContext.current
     var pendingConfirm by remember { mutableStateOf<PendingRetentionChange?>(null) }
@@ -274,6 +281,18 @@ fun SettingsScreen(
                     Text("Import JSON")
                 }
             }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 14.dp),
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
+
+            SmsBackupSection(
+                snackbarHostState = snackbarHostState,
+                onExportSmsBackup = onExportSmsBackup,
+                onPreviewSmsBackup = onPreviewSmsBackup,
+                onRestoreSmsBackup = onRestoreSmsBackup
+            )
 
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 14.dp),

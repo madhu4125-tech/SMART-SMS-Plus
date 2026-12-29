@@ -1,0 +1,349 @@
+package com.smartsmsplus.data.backup
+
+import com.smartsmsplus.domain.model.Category
+import com.smartsmsplus.domain.model.DisplayFormatters
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.OutputStream
+import java.io.OutputStreamWriter
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.CipherInputStream
+import javax.crypto.CipherOutputStream
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+data class SmsBackupRecord(
+    val address: String,
+    val body: String,
+    val date: Long,
+    val type: Int,
+    val read: Boolean,
+    val seen: Boolean,
+    val status: Int,
+    val isStarred: Boolean = false,
+    val isPinned: Boolean = false
+)
+
+data class SmsBackupPreview(
+    val totalCount: Int,
+    val starredCount: Int,
+    val pinnedSenderCount: Int,
+    val exportedAt: Long,
+    val excludedCategories: List<String> = emptyList()
+)
+
+/**
+ * Pure JVM streaming codec for manual password-encrypted SMS backups.
+ *
+ * File format:
+ * - Magic bytes: "SMSSMS01" (8 bytes)
+ * - Format version: 1 (1 byte)
+ * - PBKDF2-HMAC-SHA256 iteration count (4 bytes, big-endian)
+ * - Salt (16 bytes)
+ * - GCM IV (12 bytes)
+ * - AES-256-GCM ciphertext over gzipped UTF-8 NDJSON (meta header line + sms record lines)
+ */
+object SmsBackupCodec {
+    private val MAGIC = "SMSSMS01".toByteArray(Charsets.US_ASCII)
+    const val FORMAT_VERSION = 1
+    const val MIN_PASSWORD_LENGTH = 6
+    const val DEFAULT_PBKDF2_ITERATIONS = 210_000
+    const val MAX_SMS_RECORDS = 100_000
+    private const val SALT_BYTES = 16
+    private const val IV_BYTES = 12
+    private const val KEY_BITS = 256
+    private const val GCM_TAG_BITS = 128
+
+    /** Categories excluded from manual SMS backups by design. */
+    val EXCLUDED_CATEGORIES: Set<String> = setOf(
+        Category.OTP.name,
+        Category.PROMOTIONS.name,
+        Category.SPAM.name
+    )
+
+    fun validatePassword(password: String) {
+        require(password.length >= MIN_PASSWORD_LENGTH) {
+            "Password must be at least $MIN_PASSWORD_LENGTH characters."
+        }
+    }
+
+    fun shouldIncludeCategory(category: String?): Boolean =
+        category == null || category.uppercase() !in EXCLUDED_CATEGORIES
+
+    fun dedupDigest(address: String, date: Long, type: Int, body: String): String {
+        val normalized = DisplayFormatters.normalizeSenderKey(address)
+        val md = MessageDigest.getInstance("SHA-256")
+        val input = "$normalized\u0000$date\u0000$type\u0000$body"
+        return md.digest(input.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
+
+    fun encodeStream(
+        output: OutputStream,
+        password: String,
+        exportedAt: Long,
+        records: Sequence<SmsBackupRecord>,
+        iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
+        onRecordWritten: (Int) -> Unit = {}
+    ): SmsBackupPreview {
+        validatePassword(password)
+        val random = SecureRandom()
+        val salt = ByteArray(SALT_BYTES).also { random.nextBytes(it) }
+        val iv = ByteArray(IV_BYTES).also { random.nextBytes(it) }
+        val secretKey = deriveKey(password, salt, iterations)
+
+        val headerOut = DataOutputStream(output)
+        headerOut.write(MAGIC)
+        headerOut.writeByte(FORMAT_VERSION)
+        headerOut.writeInt(iterations)
+        headerOut.write(salt)
+        headerOut.write(iv)
+        headerOut.flush()
+
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+        }
+
+        val stats = PayloadAccumulator(exportedAt)
+        CipherOutputStream(output, cipher).use { cipherOut ->
+            GZIPOutputStream(cipherOut).use { gzipOut ->
+                BufferedWriter(OutputStreamWriter(gzipOut, Charsets.UTF_8)).use { writer ->
+                    writeNdjsonRecords(writer, exportedAt, records, stats, onRecordWritten)
+                }
+            }
+        }
+
+        return stats.toPreview()
+    }
+
+    private fun writeNdjsonRecords(
+        writer: BufferedWriter,
+        exportedAt: Long,
+        records: Sequence<SmsBackupRecord>,
+        stats: PayloadAccumulator,
+        onRecordWritten: (Int) -> Unit
+    ) {
+        val meta = JSONObject().apply {
+            put("kind", "meta")
+            put("schema", FORMAT_VERSION)
+            put("exported_at", exportedAt)
+            put("excluded", JSONArray(EXCLUDED_CATEGORIES.sorted()))
+        }
+        writer.write(meta.toString())
+        writer.newLine()
+
+        records.forEach { rec ->
+            require(stats.count < MAX_SMS_RECORDS) {
+                "Too many messages in backup (max $MAX_SMS_RECORDS)."
+            }
+            writer.write(serializeRecord(rec).toString())
+            writer.newLine()
+            stats.record(rec)
+            onRecordWritten(stats.count)
+        }
+        writer.flush()
+    }
+
+    private fun serializeRecord(rec: SmsBackupRecord): JSONObject = JSONObject().apply {
+        put("kind", "sms")
+        put("address", rec.address)
+        put("body", rec.body)
+        put("date", rec.date)
+        put("type", rec.type)
+        put("read", rec.read)
+        put("seen", rec.seen)
+        put("status", rec.status)
+        put("starred", rec.isStarred)
+        put("pinned", rec.isPinned)
+    }
+
+    /**
+     * Fully decrypts, decompresses, and authenticates the backup stream before returning preview stats.
+     * When [verifiedPlaintextFile] is supplied, the authenticated NDJSON lines are written to it so
+     * callers can restore row-by-row without holding the whole backup in RAM.
+     */
+    fun decryptAndVerify(
+        input: InputStream,
+        password: String,
+        verifiedPlaintextFile: File? = null
+    ): Result<SmsBackupPreview> = runCatching {
+        validatePassword(password)
+        val headerIn = DataInputStream(input)
+        val magic = ByteArray(MAGIC.size)
+        headerIn.readFully(magic)
+        require(magic.contentEquals(MAGIC)) {
+            "Not a valid SMART SMS+ encrypted backup file."
+        }
+        val version = headerIn.readUnsignedByte()
+        require(version == FORMAT_VERSION) {
+            "Unsupported SMS backup format version: $version"
+        }
+        val iterations = headerIn.readInt()
+        require(iterations in 1_000..2_000_000) {
+            "Invalid encryption parameters in backup file."
+        }
+        val salt = ByteArray(SALT_BYTES).also { headerIn.readFully(it) }
+        val iv = ByteArray(IV_BYTES).also { headerIn.readFully(it) }
+        val secretKey = deriveKey(password, salt, iterations)
+
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+        }
+
+        try {
+            readAuthenticatedPayload(input, cipher, verifiedPlaintextFile)
+        } catch (err: AEADBadTagException) {
+            verifiedPlaintextFile?.delete()
+            throw IllegalArgumentException(WRONG_PASSWORD_MESSAGE, err)
+        } catch (err: java.util.zip.ZipException) {
+            verifiedPlaintextFile?.delete()
+            throw IllegalArgumentException(WRONG_PASSWORD_MESSAGE, err)
+        } catch (err: java.io.EOFException) {
+            verifiedPlaintextFile?.delete()
+            throw IllegalArgumentException(WRONG_PASSWORD_MESSAGE, err)
+        } catch (err: java.io.IOException) {
+            verifiedPlaintextFile?.delete()
+            if (err.cause is AEADBadTagException) {
+                throw IllegalArgumentException(WRONG_PASSWORD_MESSAGE, err)
+            }
+            throw err
+        } catch (err: IllegalArgumentException) {
+            verifiedPlaintextFile?.delete()
+            throw err
+        } catch (err: org.json.JSONException) {
+            verifiedPlaintextFile?.delete()
+            throw IllegalArgumentException(WRONG_PASSWORD_MESSAGE, err)
+        }
+    }
+
+    fun readVerifiedRecords(
+        plaintextFile: File,
+        onRecord: (SmsBackupRecord) -> Unit
+    ) {
+        plaintextFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
+            lines.forEach { line ->
+                if (line.isBlank()) return@forEach
+                val obj = JSONObject(line)
+                if (obj.optString("kind") == "sms") {
+                    onRecord(parseRecord(obj))
+                }
+            }
+        }
+    }
+
+    private fun readAuthenticatedPayload(
+        input: InputStream,
+        cipher: Cipher,
+        verifiedPlaintextFile: File?
+    ): SmsBackupPreview {
+        val stats = PayloadAccumulator(0L)
+        val writer = verifiedPlaintextFile?.bufferedWriter(Charsets.UTF_8)
+        try {
+            CipherInputStream(input, cipher).use { cipherIn ->
+                GZIPInputStream(cipherIn).use { gzipIn ->
+                    BufferedReader(InputStreamReader(gzipIn, Charsets.UTF_8)).useLines { lines ->
+                        lines.forEach { line ->
+                            if (line.isNotBlank()) {
+                                processPayloadLine(line, stats, writer)
+                            }
+                        }
+                    }
+                }
+            }
+            writer?.flush()
+        } finally {
+            writer?.close()
+        }
+        return stats.toPreview()
+    }
+
+    private fun processPayloadLine(
+        line: String,
+        stats: PayloadAccumulator,
+        writer: BufferedWriter?
+    ) {
+        val obj = JSONObject(line)
+        when (obj.optString("kind")) {
+            "meta" -> {
+                stats.exportedAt = obj.optLong("exported_at", 0L)
+                val arr = obj.optJSONArray("excluded")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        stats.excluded.add(arr.optString(i))
+                    }
+                }
+            }
+            "sms" -> {
+                require(stats.count < MAX_SMS_RECORDS) {
+                    "Backup contains too many messages (max $MAX_SMS_RECORDS)."
+                }
+                stats.record(parseRecord(obj))
+                writer?.apply {
+                    write(line)
+                    newLine()
+                }
+            }
+        }
+    }
+
+    private class PayloadAccumulator(var exportedAt: Long) {
+        val excluded = ArrayList<String>()
+        var count = 0
+        private var starredCount = 0
+        private val pinnedSenders = HashSet<String>()
+
+        fun record(rec: SmsBackupRecord) {
+            count++
+            if (rec.isStarred) starredCount++
+            if (rec.isPinned) {
+                pinnedSenders.add(DisplayFormatters.normalizeSenderKey(rec.address))
+            }
+        }
+
+        fun toPreview(): SmsBackupPreview = SmsBackupPreview(
+            totalCount = count,
+            starredCount = starredCount,
+            pinnedSenderCount = pinnedSenders.size,
+            exportedAt = exportedAt,
+            excludedCategories = if (excluded.isEmpty()) EXCLUDED_CATEGORIES.sorted() else excluded
+        )
+    }
+
+    private const val WRONG_PASSWORD_MESSAGE = "Wrong password or corrupted backup file."
+
+    private fun parseRecord(obj: JSONObject): SmsBackupRecord = SmsBackupRecord(
+        address = obj.optString("address", ""),
+        body = obj.optString("body", ""),
+        date = obj.optLong("date", 0L),
+        type = obj.optInt("type", 1),
+        read = obj.optBoolean("read", true),
+        seen = obj.optBoolean("seen", true),
+        status = obj.optInt("status", -1),
+        isStarred = obj.optBoolean("starred", false),
+        isPinned = obj.optBoolean("pinned", false)
+    )
+
+    private fun deriveKey(password: String, salt: ByteArray, iterations: Int): SecretKeySpec {
+        val chars = password.toCharArray()
+        return try {
+            val spec = PBEKeySpec(chars, salt, iterations, KEY_BITS)
+            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+        } finally {
+            chars.fill('\u0000')
+        }
+    }
+}
