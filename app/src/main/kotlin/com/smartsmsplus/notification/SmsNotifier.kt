@@ -76,6 +76,15 @@ class SmsNotifier(private val context: Context) {
                 description = "Blocked senders and keyword matches (silent by default)"
                 setSound(null, null)
                 enableVibration(false)
+            },
+            NotificationChannel(
+                CHANNEL_BACKUP,
+                "Backup & Restore",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Progress updates for manual SMS backup and restore"
+                setSound(null, null)
+                enableVibration(false)
             }
         )
         manager.createNotificationChannels(channels)
@@ -299,6 +308,77 @@ class SmsNotifier(private val context: Context) {
         }
     }
 
+    fun showBackupProgress(title: String, processed: Int, total: Int) {
+        ensureChannels()
+        if (!DefaultSmsHelper.hasNotificationPermission(context)) return
+
+        val text = if (total > 0) "$processed / $total messages" else "Preparing…"
+        val notification = NotificationCompat.Builder(context, CHANNEL_BACKUP)
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setProgress(total.coerceAtLeast(0), processed.coerceAtLeast(0), total <= 0)
+            .build()
+
+        try {
+            if (canPostNotification()) {
+                NotificationManagerCompat.from(context).notify(BACKUP_NOTIFICATION_ID, notification)
+            }
+        } catch (_: SecurityException) {
+            // Permission revoked concurrently; ignore non-fatal progress update.
+        }
+    }
+
+    fun showBackupResult(title: String, message: String, isError: Boolean) {
+        ensureChannels()
+        if (!DefaultSmsHelper.hasNotificationPermission(context)) return
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            BACKUP_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val icon = if (isError) {
+            android.R.drawable.stat_notify_error
+        } else {
+            android.R.drawable.stat_sys_upload_done
+        }
+        val notification = NotificationCompat.Builder(context, CHANNEL_BACKUP)
+            .setSmallIcon(icon)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+
+        try {
+            if (canPostNotification()) {
+                NotificationManagerCompat.from(context).notify(BACKUP_NOTIFICATION_ID, notification)
+            }
+        } catch (_: SecurityException) {
+            // Permission revoked concurrently; ignore non-fatal result notification.
+        }
+    }
+
+    private fun canPostNotification(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
     private fun actionPendingIntent(
         requestCode: Int,
         action: String,
@@ -362,12 +442,14 @@ class SmsNotifier(private val context: Context) {
         const val CHANNEL_REMINDERS = "channel_reminders"
         const val CHANNEL_PROMOTIONS = "channel_promotions"
         const val CHANNEL_SPAM = "channel_spam"
+        const val CHANNEL_BACKUP = "channel_backup"
 
         const val ACTION_OPEN_CONVERSATION = "com.smartsmsplus.ACTION_OPEN_CONVERSATION"
         const val EXTRA_THREAD_ID = "extra_thread_id"
         const val EXTRA_FOCUS_SMS_ID = "extra_focus_sms_id"
         const val EXTRA_OPEN_REMINDERS = "extra_open_reminders"
         private const val MMS_NOTICE_NOTIFICATION_ID = 88_001
+        private const val BACKUP_NOTIFICATION_ID = 88_002
 
         internal fun shouldRedactOnLockScreen(category: Category, otpCode: String?): Boolean =
             !otpCode.isNullOrBlank() ||

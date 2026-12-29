@@ -69,7 +69,9 @@ class AppContainer(context: Context) {
             context = appContext,
             threadDao = database.threadDao(),
             messageDao = database.messageDao(),
-            smsSync = smsSync
+            smsSync = smsSync,
+            applicationScope = applicationScope,
+            notifier = notifier
         )
 
     private val smsSender: SmsSender = SmsSender(

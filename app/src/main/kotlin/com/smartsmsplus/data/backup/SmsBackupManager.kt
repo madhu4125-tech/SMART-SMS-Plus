@@ -42,6 +42,8 @@ class SmsBackupManager(
     private val threadDao: ThreadDao,
     private val messageDao: MessageDao,
     private val smsSync: TelephonySmsSync,
+    applicationScope: kotlinx.coroutines.CoroutineScope? = null,
+    notifier: com.smartsmsplus.notification.SmsNotifier? = null,
     private val isDefaultSmsApp: () -> Boolean = { DefaultSmsHelper.isDefaultSmsApp(context) },
     private val hasReadSmsPermission: () -> Boolean = {
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) ==
@@ -49,6 +51,43 @@ class SmsBackupManager(
     },
     private val nowProvider: () -> Long = { System.currentTimeMillis() }
 ) {
+    private val fallbackScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
+    )
+    private val jobRunner = SmsBackupJobRunner(
+        appScope = applicationScope ?: fallbackScope,
+        onProgressNotify = { title, processed, total ->
+            notifier?.showBackupProgress(title, processed, total)
+        },
+        onFinishedNotify = { title, message, isError ->
+            notifier?.showBackupResult(title, message, isError)
+        }
+    )
+
+    val jobState: kotlinx.coroutines.flow.StateFlow<SmsBackupJobState> = jobRunner.state
+
+    fun startExport(uri: Uri, password: String): Boolean = jobRunner.start(
+        kind = SmsBackupJobKind.EXPORT,
+        label = "Exporting SMS backup…"
+    ) { onProgress ->
+        exportToUri(uri, password, onProgress).map { s ->
+            "Exported ${s.exportedCount} SMS (${s.starredCount} starred, ${s.pinnedSenderCount} pinned). " +
+                "Excluded ${s.skippedExcludedCount} OTP/Promo/Spam."
+        }
+    }
+
+    fun startRestore(uri: Uri, password: String): Boolean = jobRunner.start(
+        kind = SmsBackupJobKind.RESTORE,
+        label = "Restoring SMS backup…"
+    ) { onProgress ->
+        restoreFromUri(uri, password, onProgress).map { s ->
+            val failNote = if (s.failedCount > 0) ", ${s.failedCount} failed" else ""
+            "Restored ${s.restoredCount} SMS, skipped ${s.skippedDuplicates} duplicates$failNote"
+        }
+    }
+
+    fun clearJobResult() = jobRunner.clearFinished()
+
     suspend fun exportToUri(
         uri: Uri,
         password: String,
