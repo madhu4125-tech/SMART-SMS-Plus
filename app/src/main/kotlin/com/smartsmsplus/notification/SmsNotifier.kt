@@ -8,6 +8,12 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
 import android.os.Build
 import android.os.PersistableBundle
 import androidx.core.app.NotificationCompat
@@ -97,7 +103,8 @@ class SmsNotifier(private val context: Context) {
         body: String,
         category: Category,
         otpCode: String?,
-        autoCopyOtp: Boolean
+        autoCopyOtp: Boolean,
+        contactPhoto: Bitmap? = null
     ) {
         ensureChannels()
 
@@ -130,6 +137,10 @@ class SmsNotifier(private val context: Context) {
             .setContentIntent(contentPendingIntent)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup("smart_sms_${category.name.lowercase()}")
+
+        if (contactPhoto != null) {
+            builder.setLargeIcon(cropToCircle(contactPhoto))
+        }
 
         if (shouldRedactOnLockScreen(category, otpCode)) {
             val publicText = when {
@@ -462,5 +473,21 @@ class SmsNotifier(private val context: Context) {
                 category == Category.OTP ||
                 category == Category.TRANSACTIONS ||
                 category == Category.PERSONAL
+
+        internal fun cropToCircle(source: Bitmap): Bitmap {
+            val size = minOf(source.width, source.height).coerceAtLeast(1)
+            val left = (source.width - size) / 2
+            val top = (source.height - size) / 2
+            val output = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(output)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val radius = size / 2f
+            canvas.drawCircle(radius, radius, radius, paint)
+            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+            val srcRect = Rect(left, top, left + size, top + size)
+            val dstRect = Rect(0, 0, size, size)
+            canvas.drawBitmap(source, srcRect, dstRect, paint)
+            return output
+        }
     }
 }

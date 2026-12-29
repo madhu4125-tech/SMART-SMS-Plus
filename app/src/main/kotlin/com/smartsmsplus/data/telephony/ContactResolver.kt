@@ -3,18 +3,33 @@ package com.smartsmsplus.data.telephony
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.ContactsContract
+import android.util.LruCache
 import androidx.core.content.ContextCompat
 import com.smartsmsplus.domain.categorizer.RuleEngine
 import com.smartsmsplus.domain.model.ContactSuggestion
 import com.smartsmsplus.domain.model.ContactSuggestionHelper
 import com.smartsmsplus.domain.model.DisplayFormatters
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 class ContactResolver(private val context: Context) {
     private val nameCache = ConcurrentHashMap<String, String>()
     private val savedCache = ConcurrentHashMap<String, Boolean>()
+    private val photoCache = object : LruCache<String, Bitmap>(MAX_PHOTO_CACHE_KB) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.byteCount / 1024).coerceAtLeast(1)
+    }
+    private val missingPhotoCache = LruCache<String, Boolean>(MAX_MISSING_PHOTO_ENTRIES)
+    private val _photoCacheVersion = MutableStateFlow(0)
+    val photoCacheVersion: StateFlow<Int> = _photoCacheVersion.asStateFlow()
 
     fun hasPermission(): Boolean =
         ContextCompat.checkSelfPermission(
@@ -224,8 +239,119 @@ class ContactResolver(private val context: Context) {
         ContactsContract.CommonDataKinds.Phone.TYPE_CAR
     )
 
+    fun getCachedPhoto(rawAddress: String): Bitmap? {
+        val key = photoCacheKey(rawAddress) ?: return null
+        return photoCache.get(key)
+    }
+
+    fun isPhotoLookupKnownMissing(rawAddress: String): Boolean {
+        val key = photoCacheKey(rawAddress) ?: return true
+        if (!RuleEngine.looksNumericAddress(rawAddress.trim())) return true
+        if (!hasPermission()) return true
+        return missingPhotoCache.get(key) == true
+    }
+
+    suspend fun loadContactPhoto(rawAddress: String): Bitmap? = withContext(Dispatchers.IO) {
+        loadContactPhotoSync(rawAddress)
+    }
+
+    fun loadContactPhotoSync(rawAddress: String): Bitmap? {
+        val trimmed = rawAddress.trim()
+        val key = photoCacheKey(trimmed) ?: return null
+        photoCache.get(key)?.let { return it }
+        if (!RuleEngine.looksNumericAddress(trimmed)) {
+            missingPhotoCache.put(key, true)
+            return null
+        }
+        // Do not cache missing photos while contacts permission is missing, otherwise photos
+        // won't load after the permission is granted later.
+        if (!hasPermission()) return null
+        if (missingPhotoCache.get(key) == true) return null
+
+        val photoUriString = queryContactPhotoUri(trimmed)
+        val bitmap = photoUriString?.let { decodeScaledBitmap(Uri.parse(it), MAX_PHOTO_SIZE_PX) }
+        if (bitmap != null) {
+            photoCache.put(key, bitmap)
+            missingPhotoCache.remove(key)
+        } else {
+            missingPhotoCache.put(key, true)
+        }
+        return bitmap
+    }
+
+    internal fun cachePhotoForTesting(rawAddress: String, bitmap: Bitmap) {
+        val key = photoCacheKey(rawAddress) ?: return
+        photoCache.put(key, bitmap)
+        missingPhotoCache.remove(key)
+    }
+
+    private fun photoCacheKey(rawAddress: String): String? {
+        val trimmed = rawAddress.trim()
+        if (trimmed.isEmpty()) return null
+        return DisplayFormatters.normalizeSenderKey(trimmed)
+    }
+
+    private fun queryContactPhotoUri(address: String): String? {
+        val lookupUri = Uri.withAppendedPath(
+            ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+            Uri.encode(address)
+        )
+        return runCatching {
+            context.contentResolver.query(
+                lookupUri,
+                arrayOf(ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun decodeScaledBitmap(uri: Uri, maxSizePx: Int): Bitmap? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxSizePx)
+        }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, options)
+        }
+    }.getOrNull()
+
     fun clearCache() {
         nameCache.clear()
         savedCache.clear()
+        photoCache.evictAll()
+        missingPhotoCache.evictAll()
+        _photoCacheVersion.value += 1
+    }
+
+    companion object {
+        private const val MAX_PHOTO_CACHE_KB = 2 * 1024
+        private const val MAX_MISSING_PHOTO_ENTRIES = 512
+        private const val MAX_PHOTO_SIZE_PX = 192
+
+        internal fun computeInSampleSize(width: Int, height: Int, maxSizePx: Int): Int {
+            if (width <= 0 || height <= 0 || maxSizePx <= 0) return 1
+            var sampleSize = 1
+            var scaledWidth = width
+            var scaledHeight = height
+            while (scaledWidth > maxSizePx || scaledHeight > maxSizePx) {
+                sampleSize *= 2
+                scaledWidth /= 2
+                scaledHeight /= 2
+            }
+            return sampleSize
+        }
     }
 }

@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
     private val pendingNotificationThreadId = mutableLongStateOf(-1L)
     private val pendingNotificationFocusSmsId = mutableLongStateOf(-1L)
     private val pendingOpenReminders = mutableStateOf(false)
+    private var lastContactsPermission: Boolean? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,6 +91,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 isDefaultSms = DefaultSmsHelper.isDefaultSmsApp(this)
                 hasNotifications = DefaultSmsHelper.hasNotificationPermission(this)
+                refreshContactsCacheIfPermissionGranted()
                 inboxViewModel.refreshSimsAndSync()
             }
 
@@ -159,6 +161,9 @@ class MainActivity : ComponentActivity() {
                 themeMode = prefs.themeMode,
                 useDynamicColor = prefs.useDynamicColor
             ) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    com.smartsmsplus.ui.components.LocalContactResolver provides container.contactResolver
+                ) {
                 NavHost(navController = navController, startDestination = "inbox") {
                     composable("inbox") {
                         InboxScreen(
@@ -417,8 +422,25 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+                }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshContactsCacheIfPermissionGranted()
+    }
+
+    private fun refreshContactsCacheIfPermissionGranted() {
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_CONTACTS
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (lastContactsPermission == false && granted) {
+            (application as SmartSmsApp).container.contactResolver.clearCache()
+        }
+        lastContactsPermission = granted
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -59,9 +59,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.ContactSuggestion
-import com.smartsmsplus.domain.model.DisplayFormatters
 import com.smartsmsplus.domain.model.SimInfo
+import com.smartsmsplus.ui.components.MonogramAvatar
 import com.smartsmsplus.ui.components.SmsSegmentLabel
 import com.smartsmsplus.ui.theme.LocalExtraColors
 import kotlinx.coroutines.Dispatchers
@@ -346,20 +347,12 @@ private fun ContactSuggestionRow(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = DisplayFormatters.monogramInitial(suggestion.name),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onPrimaryContainer
-            )
-        }
+        MonogramAvatar(
+            displayName = suggestion.name,
+            category = Category.PERSONAL,
+            size = 36.dp,
+            rawAddress = suggestion.number
+        )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(

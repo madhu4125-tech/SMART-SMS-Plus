@@ -453,7 +453,8 @@ private fun ConversationTopBar(
                 MonogramAvatar(
                     displayName = thread?.displayName ?: "SMS",
                     category = thread?.category ?: Category.PERSONAL,
-                    size = 36.dp
+                    size = 36.dp,
+                    rawAddress = thread?.rawAddress
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {

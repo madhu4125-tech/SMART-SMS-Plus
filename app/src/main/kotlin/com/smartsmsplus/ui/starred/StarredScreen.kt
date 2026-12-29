@@ -90,7 +90,8 @@ fun StarredScreen(
                         MonogramAvatar(
                             displayName = cleanSender,
                             category = message.category,
-                            size = 40.dp
+                            size = 40.dp,
+                            rawAddress = message.address
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {

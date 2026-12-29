@@ -92,6 +92,13 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                     processIncomingSms(
                         notify = {
                             if (shouldNotify) {
+                                val contactPhoto = if (result.category != Category.SPAM) {
+                                    runCatching {
+                                        app.container.contactResolver.loadContactPhotoSync(address)
+                                    }.getOrNull()
+                                } else {
+                                    null
+                                }
                                 app.container.notifier.showIncomingSms(
                                     smsId = smsId,
                                     threadId = threadId,
@@ -99,7 +106,8 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                                     body = body,
                                     category = result.category,
                                     otpCode = result.otpCode,
-                                    autoCopyOtp = autoCopyOtp
+                                    autoCopyOtp = autoCopyOtp,
+                                    contactPhoto = contactPhoto
                                 )
                             }
                         },

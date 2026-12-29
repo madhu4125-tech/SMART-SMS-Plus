@@ -933,7 +933,8 @@ private fun ThreadRow(
         MonogramAvatar(
             displayName = thread.displayName,
             category = thread.category,
-            isPinned = thread.isPinned
+            isPinned = thread.isPinned,
+            rawAddress = thread.rawAddress
         )
         Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {

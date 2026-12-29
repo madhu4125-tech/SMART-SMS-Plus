@@ -1,5 +1,6 @@
 package com.smartsmsplus.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,20 +35,26 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smartsmsplus.R
+import com.smartsmsplus.data.telephony.ContactResolver
 import com.smartsmsplus.domain.model.Category
 import com.smartsmsplus.domain.model.DisplayFormatters
 import com.smartsmsplus.domain.model.SyncState
@@ -55,32 +62,66 @@ import com.smartsmsplus.ui.theme.LocalExtraColors
 import com.smartsmsplus.ui.theme.OtpCodeTextStyle
 import com.smartsmsplus.ui.theme.categoryAvatarColors
 
+val LocalContactResolver = staticCompositionLocalOf<ContactResolver?> { null }
+
 @Composable
 fun MonogramAvatar(
     displayName: String,
     category: Category,
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
-    isPinned: Boolean = false
+    isPinned: Boolean = false,
+    rawAddress: String? = null
 ) {
     val isDark = LocalExtraColors.current.isDark
     val colors = categoryAvatarColors(category, isDark)
     val initial = DisplayFormatters.monogramInitial(displayName)
+    val contactResolver = LocalContactResolver.current
+    val cacheVersion = contactResolver?.photoCacheVersion?.collectAsState()?.value ?: 0
+    val address = rawAddress?.takeIf { it.isNotBlank() }
+
+    var contactPhoto by remember(contactResolver, address, cacheVersion) {
+        mutableStateOf(
+            if (contactResolver != null && address != null) {
+                contactResolver.getCachedPhoto(address)
+            } else {
+                null
+            }
+        )
+    }
+
+    LaunchedEffect(contactResolver, address, cacheVersion) {
+        if (contactResolver != null && address != null && contactPhoto == null && !contactResolver.isPhotoLookupKnownMissing(address)) {
+            contactPhoto = contactResolver.loadContactPhoto(address)
+        }
+    }
 
     Box(modifier = modifier.size(size)) {
-        Box(
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(colors.fill),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = initial,
-                color = colors.glyph,
-                fontSize = (size.value * 0.41f).sp,
-                fontWeight = FontWeight.SemiBold
+        val bitmap = contactPhoto
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(size)
+                    .clip(CircleShape)
             )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(size)
+                    .clip(CircleShape)
+                    .background(colors.fill),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = initial,
+                    color = colors.glyph,
+                    fontSize = (size.value * 0.41f).sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
         if (isPinned) {
             Box(
