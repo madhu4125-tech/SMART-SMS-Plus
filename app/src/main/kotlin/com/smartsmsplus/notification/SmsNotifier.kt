@@ -372,6 +372,12 @@ class SmsNotifier(private val context: Context) {
         }
     }
 
+    fun clearBackupNotification() {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(BACKUP_NOTIFICATION_ID)
+        }
+    }
+
     private fun canPostNotification(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             androidx.core.content.ContextCompat.checkSelfPermission(
@@ -449,7 +455,7 @@ class SmsNotifier(private val context: Context) {
         const val EXTRA_FOCUS_SMS_ID = "extra_focus_sms_id"
         const val EXTRA_OPEN_REMINDERS = "extra_open_reminders"
         private const val MMS_NOTICE_NOTIFICATION_ID = 88_001
-        private const val BACKUP_NOTIFICATION_ID = 88_002
+        internal const val BACKUP_NOTIFICATION_ID = 88_002
 
         internal fun shouldRedactOnLockScreen(category: Category, otpCode: String?): Boolean =
             !otpCode.isNullOrBlank() ||
