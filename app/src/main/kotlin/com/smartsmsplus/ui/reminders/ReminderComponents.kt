@@ -360,15 +360,23 @@ private fun ReminderCard(
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
-                        val timeSuffix = if (ReminderTimeHints.hasDefaultTimeNote(item.details)) {
-                            " (default)"
+                        val missingTime = ReminderTimeHints.hasMissingTimeNote(item.details)
+                        val timeText = if (missingTime) {
+                            val dateOnlyFormat = remember {
+                                SimpleDateFormat("EEE, dd MMM yyyy", Locale.getDefault())
+                            }
+                            "${dateOnlyFormat.format(Date(item.eventTimeMillis))} · Time not found — tap to set"
                         } else {
-                            ""
+                            dateFormat.format(Date(item.eventTimeMillis))
                         }
                         Text(
-                            text = dateFormat.format(Date(item.eventTimeMillis)) + timeSuffix,
+                            text = timeText,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (missingTime) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                     }
                     if (item.details.isNotBlank()) {
@@ -584,8 +592,8 @@ fun ReminderEditorDialog(
                         }
                     )
                     SegmentToggleChip(
-                        label = timeFormatter.format(Date(eventMillis)),
-                        selected = false,
+                        label = if (hasExplicitTime) timeFormatter.format(Date(eventMillis)) else "Set time",
+                        selected = !hasExplicitTime,
                         onClick = {
                             val cal = Calendar.getInstance().apply { timeInMillis = eventMillis }
                             TimePickerDialog(
@@ -610,7 +618,7 @@ fun ReminderEditorDialog(
                     text = if (hasExplicitTime) {
                         "Time confirmed"
                     } else {
-                        "Default 9:00 AM — tap time to adjust"
+                        "Time not found — tap Set time to choose"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = if (hasExplicitTime) {
@@ -640,12 +648,14 @@ fun ReminderEditorDialog(
             }
         },
         confirmButton = {
+            val requiresExplicitTime = initial.existingId != null && !initial.hasExplicitTime
             TextButton(
+                enabled = !requiresExplicitTime || hasExplicitTime,
                 onClick = {
                     val cleanedDetails = if (hasExplicitTime) {
                         ReminderTimeHints.stripDefaultTimeNote(details)
                     } else {
-                        ReminderTimeHints.appendDefaultTimeNote(details)
+                        ReminderTimeHints.appendMissingTimeNote(details)
                     }
                     onSave(
                         initial.copy(
@@ -706,7 +716,9 @@ private fun reminderVisualStyle(
 private fun formatRelativeBadge(item: ReminderItem, nowMillis: Long): String {
     if (item.status == ReminderStatus.CANCELLED) return "Cancelled"
     if (item.status == ReminderStatus.DONE) return "Done"
-    if (item.status == ReminderStatus.NEEDS_CONFIRMATION) return "Confirm date"
+    if (item.status == ReminderStatus.NEEDS_CONFIRMATION) {
+        return if (ReminderTimeHints.hasMissingTimeNote(item.details)) "Set time" else "Confirm date"
+    }
 
     val diffMinutes = (item.eventTimeMillis - nowMillis) / 60_000L
     return when {

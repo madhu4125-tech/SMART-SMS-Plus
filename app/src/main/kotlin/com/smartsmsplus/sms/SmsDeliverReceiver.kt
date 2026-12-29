@@ -85,70 +85,85 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                     // import, and the notification (esp. OTPs) must never be lost to the receiver timeout.
                     // The message is already in the system provider, so the ContentObserver-driven sync
                     // will import it into Room if the write below is cut short.
-                    val prefs = app.container.prefsRepository.prefsFlow.first()
+                    val prefs = runCatching { app.container.prefsRepository.prefsFlow.first() }.getOrNull()
                     val normalizedSender = DisplayFormatters.normalizeSenderKey(address)
-                    if (normalizedSender !in prefs.mutedSenders) {
-                        app.container.notifier.showIncomingSms(
-                            smsId = smsId,
-                            threadId = threadId,
-                            displayName = displayName,
-                            body = body,
-                            category = result.category,
-                            otpCode = result.otpCode,
-                            autoCopyOtp = prefs.otpAutoCopy
-                        )
-                    }
+                    val shouldNotify = prefs != null && normalizedSender !in prefs.mutedSenders
 
-                    app.container.smsSync.dbMutex.withLock {
-                        db.withTransaction {
-                            val existingThread = db.threadDao().getById(threadId)
-                            db.threadDao().upsert(
-                                ThreadEntity(
-                                    threadId = threadId,
-                                    rawAddress = address,
-                                    normalizedSender = DisplayFormatters.normalizeSenderKey(address),
-                                    displayName = displayName,
-                                    category = result.category.name,
-                                    snippet = body.replace('\n', ' ').trim(),
-                                    lastMessageAt = timestamp,
-                                    unreadCount = (existingThread?.unreadCount ?: 0) + 1,
-                                    isPinned = existingThread?.isPinned ?: false,
-                                    preferredSubId = if (subId > 0) subId else (existingThread?.preferredSubId ?: -1),
-                                    lastOtpCode = result.otpCode ?: existingThread?.lastOtpCode
-                                )
-                            )
-                            db.messageDao().upsert(
-                                MessageEntity(
+                    processIncomingSms(
+                        notify = {
+                            if (shouldNotify) {
+                                app.container.notifier.showIncomingSms(
                                     smsId = smsId,
                                     threadId = threadId,
-                                    address = address,
+                                    displayName = displayName,
                                     body = body,
-                                    timestamp = timestamp,
-                                    direction = SmsDirection.INCOMING.code,
-                                    status = DeliveryStatus.NONE.code,
-                                    isRead = false,
-                                    isStarred = false,
-                                    subId = subId,
-                                    category = result.category.name,
+                                    category = result.category,
                                     otpCode = result.otpCode,
-                                    matchReason = result.matchReason
+                                    autoCopyOtp = prefs?.otpAutoCopy == true
                                 )
-                            )
+                            }
+                        },
+                        saveToRoom = {
+                            app.container.smsSync.dbMutex.withLock {
+                                db.withTransaction {
+                                    val existingThread = db.threadDao().getById(threadId)
+                                    val isNewer = existingThread == null || timestamp >= existingThread.lastMessageAt
+                                    db.threadDao().upsert(
+                                        ThreadEntity(
+                                            threadId = threadId,
+                                            rawAddress = if (isNewer) address else existingThread!!.rawAddress,
+                                            normalizedSender = existingThread?.normalizedSender ?: normalizedSender,
+                                            displayName = existingThread?.displayName ?: displayName,
+                                            category = if (isNewer) result.category.name else existingThread!!.category,
+                                            snippet = if (isNewer) {
+                                                body.replace('\n', ' ').trim()
+                                            } else {
+                                                existingThread!!.snippet
+                                            },
+                                            lastMessageAt = if (isNewer) timestamp else existingThread!!.lastMessageAt,
+                                            unreadCount = (existingThread?.unreadCount ?: 0) + 1,
+                                            isPinned = existingThread?.isPinned ?: false,
+                                            preferredSubId = if (subId > 0) {
+                                                subId
+                                            } else {
+                                                existingThread?.preferredSubId ?: -1
+                                            },
+                                            lastOtpCode = result.otpCode ?: existingThread?.lastOtpCode
+                                        )
+                                    )
+                                    db.messageDao().upsert(
+                                        MessageEntity(
+                                            smsId = smsId,
+                                            threadId = threadId,
+                                            address = address,
+                                            body = body,
+                                            timestamp = timestamp,
+                                            direction = SmsDirection.INCOMING.code,
+                                            status = DeliveryStatus.NONE.code,
+                                            isRead = false,
+                                            isStarred = false,
+                                            subId = subId,
+                                            category = result.category.name,
+                                            otpCode = result.otpCode,
+                                            matchReason = result.matchReason
+                                        )
+                                    )
+                                }
+                            }
+                        },
+                        processReminder = {
+                            // Spam-categorized messages never create or cancel reminders.
+                            if (result.category != Category.SPAM) {
+                                app.container.reminderRepository.processIncomingSms(
+                                    smsId = smsId,
+                                    threadId = threadId,
+                                    rawAddress = address,
+                                    body = body,
+                                    timestamp = timestamp
+                                )
+                            }
                         }
-                    }
-
-                    // Spam-categorized messages never create or cancel reminders.
-                    if (result.category != Category.SPAM) {
-                        runCatching {
-                            app.container.reminderRepository.processIncomingSms(
-                                smsId = smsId,
-                                threadId = threadId,
-                                rawAddress = address,
-                                body = body,
-                                timestamp = timestamp
-                            )
-                        }
-                    }
+                    )
                 }
             } finally {
                 pendingResult.finish()
@@ -158,5 +173,21 @@ class SmsDeliverReceiver : BroadcastReceiver() {
 
     companion object {
         const val RECEIVER_TIMEOUT_MS = 8_500L
+
+        /**
+         * Runs notification, Room persistence, and reminder processing in order while isolating
+         * notification and reminder failures so the incoming message is always saved to Room.
+         */
+        internal suspend fun processIncomingSms(
+            notify: suspend () -> Unit,
+            saveToRoom: suspend () -> Unit,
+            processReminder: suspend () -> Unit
+        ) {
+            // Notify BEFORE waiting on the sync lock. A long full sync may hold dbMutex, and the
+            // notification (esp. OTPs) must never be lost to the receiver timeout or break saving.
+            runCatching { notify() }
+            saveToRoom()
+            runCatching { processReminder() }
+        }
     }
 }

@@ -230,7 +230,9 @@ class SmsRepository(
                 }
 
                 if (remainingProviderIds.isEmpty()) {
+                    val localPositiveIds = messageDao.getSmsIdsForThread(threadId).filter { it > 0L }
                     threadDao.deleteById(threadId)
+                    smsSync.clearLocalReadOverrides(localPositiveIds)
                     deletedThreads++
                 } else {
                     // Partial deletion: remove only rows confirmed absent from the provider.
@@ -240,6 +242,7 @@ class SmsRepository(
                         confirmedGone.chunked(PROVIDER_BATCH_SIZE).forEach { chunk ->
                             messageDao.deleteByIds(chunk)
                         }
+                        smsSync.clearLocalReadOverrides(confirmedGone)
                         recomputeThreadSummary(threadId)
                     }
                     failedThreads++
@@ -282,6 +285,7 @@ class SmsRepository(
                 }
             }
             messageDao.deleteById(smsId)
+            smsSync.clearLocalReadOverrides(listOf(smsId))
             recomputeThreadSummary(threadId)
             Result.success(Unit)
         }
@@ -438,10 +442,12 @@ class SmsRepository(
                     }.getOrNull()
                     if (deleted != null && deleted > 0) {
                         messageDao.deleteById(message.smsId)
+                        smsSync.clearLocalReadOverrides(listOf(message.smsId))
                     } else if (deleted == 0) {
                         val remaining = queryExistingProviderIds(listOf(message.smsId))
                         if (remaining != null && message.smsId !in remaining) {
                             messageDao.deleteById(message.smsId)
+                            smsSync.clearLocalReadOverrides(listOf(message.smsId))
                         }
                     }
                 }
@@ -502,6 +508,7 @@ class SmsRepository(
         val providerDeletedCount = deleteAttempt.getOrNull() ?: 0
         if (providerDeletedCount >= providerIds.size) {
             messageDao.deleteByIds(providerIds)
+            smsSync.clearLocalReadOverrides(providerIds)
             return BatchDeleteOutcome(providerIds.size, 0, null)
         }
 
@@ -512,6 +519,7 @@ class SmsRepository(
         val confirmedGone = providerIds.filter { it !in stillPresent }
         if (confirmedGone.isNotEmpty()) {
             messageDao.deleteByIds(confirmedGone)
+            smsSync.clearLocalReadOverrides(confirmedGone)
         }
         return BatchDeleteOutcome(confirmedGone.size, providerIds.size - confirmedGone.size, null)
     }
@@ -705,36 +713,6 @@ class SmsRepository(
         ruleDao.deleteBlockedKeyword(id)
     }
 
-    private fun ThreadEntity.toDomain() = ThreadSummary(
-        threadId = threadId,
-        rawAddress = rawAddress,
-        normalizedSender = normalizedSender,
-        displayName = displayName,
-        category = Category.fromStored(category),
-        snippet = snippet,
-        lastMessageAt = lastMessageAt,
-        unreadCount = unreadCount,
-        isPinned = isPinned,
-        preferredSubId = preferredSubId,
-        lastOtpCode = lastOtpCode
-    )
-
-    private fun MessageEntity.toDomain() = SmsMessage(
-        smsId = smsId,
-        threadId = threadId,
-        address = address,
-        body = body,
-        timestamp = timestamp,
-        direction = SmsDirection.fromCode(direction),
-        status = DeliveryStatus.fromCode(status),
-        isRead = isRead,
-        isStarred = isStarred,
-        subId = subId,
-        category = Category.fromStored(category),
-        otpCode = otpCode,
-        matchReason = matchReason
-    )
-
     companion object {
         const val PROVIDER_BATCH_SIZE = 200
         const val SEARCH_RESULT_LIMIT = 100
@@ -762,3 +740,33 @@ class SmsRepository(
         }
     }
 }
+
+private fun ThreadEntity.toDomain() = ThreadSummary(
+    threadId = threadId,
+    rawAddress = rawAddress,
+    normalizedSender = normalizedSender,
+    displayName = displayName,
+    category = Category.fromStored(category),
+    snippet = snippet,
+    lastMessageAt = lastMessageAt,
+    unreadCount = unreadCount,
+    isPinned = isPinned,
+    preferredSubId = preferredSubId,
+    lastOtpCode = lastOtpCode
+)
+
+private fun MessageEntity.toDomain() = SmsMessage(
+    smsId = smsId,
+    threadId = threadId,
+    address = address,
+    body = body,
+    timestamp = timestamp,
+    direction = SmsDirection.fromCode(direction),
+    status = DeliveryStatus.fromCode(status),
+    isRead = isRead,
+    isStarred = isStarred,
+    subId = subId,
+    category = Category.fromStored(category),
+    otpCode = otpCode,
+    matchReason = matchReason
+)

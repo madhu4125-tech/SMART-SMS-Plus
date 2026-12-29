@@ -116,11 +116,11 @@ class TelephonySmsSync(
                 val activeSync = inFlightSync
                 val activeReconcile = inFlightReconcile
                 if (activeSync != null) {
-                    val ok = dbMutex.withLock { runSyncPassLocked(runForceFull) }
+                    val ok = runSyncPass(runForceFull)
                     activeSync.complete(ok)
                     inFlightSync = null
                 } else if (activeReconcile != null) {
-                    val ok = dbMutex.withLock { reconcileLocked() }
+                    val ok = reconcile()
                     activeReconcile.complete(ok)
                     inFlightReconcile = null
                 }
@@ -148,15 +148,22 @@ class TelephonySmsSync(
         }
     }
 
-    private suspend fun runSyncPassLocked(forceFull: Boolean): Boolean {
+    private suspend fun runSyncPass(forceFull: Boolean): Boolean {
         if (forceFull) {
             contactResolver.clearCache()
         }
 
-        val lastTimestamp = if (forceFull) 0L else (messageDao.getMaxTimestamp() ?: 0L)
+        val snapshot = dbMutex.withLock {
+            SyncSnapshot(
+                lastTimestamp = if (forceFull) 0L else (messageDao.getMaxTimestamp() ?: 0L),
+                manualOverrides = ruleDao.getAllSenderRules().associateBy { it.normalizedSender },
+                blockedKeywords = ruleDao.getAllBlockedKeywords().map { BlockedKeywordRule(it.keyword, it.isRegex) },
+                existingStarred = messageDao.getStarredIds().toHashSet()
+            )
+        }
         // Use >= (not >) so messages arriving within the same millisecond are never missed.
-        val selection = if (lastTimestamp > 0L) "${Telephony.Sms.DATE} >= ?" else null
-        val selectionArgs = if (lastTimestamp > 0L) arrayOf(lastTimestamp.toString()) else null
+        val selection = if (snapshot.lastTimestamp > 0L) "${Telephony.Sms.DATE} >= ?" else null
+        val selectionArgs = if (snapshot.lastTimestamp > 0L) arrayOf(snapshot.lastTimestamp.toString()) else null
 
         val projection = arrayOf(
             Telephony.Sms._ID,
@@ -169,14 +176,6 @@ class TelephonySmsSync(
             Telephony.Sms.READ,
             Telephony.Sms.SUBSCRIPTION_ID
         )
-
-        val manualOverrides = ruleDao.getAllSenderRules()
-            .associateBy { it.normalizedSender }
-        val blockedKeywords = ruleDao.getAllBlockedKeywords()
-            .map { BlockedKeywordRule(it.keyword, it.isRegex) }
-        val existingThreads = mutableMapOf<Long, ThreadEntity>()
-        val existingStarred = messageDao.getStarredIds().toHashSet()
-        val recentOtpCutoff = System.currentTimeMillis() - RECENT_OTP_WINDOW_MS
 
         val cursor = runCatching {
             context.contentResolver.query(
@@ -191,19 +190,22 @@ class TelephonySmsSync(
         cursor.use { c ->
             val total = c.count
             if (total == 0) {
-                if (!forceFull) reconcileLocked()
+                if (!forceFull) reconcile()
                 return true
             }
 
             _syncState.value = SyncState(isSyncing = true, importedCount = 0, totalCount = total)
 
+            val existingThreads = mutableMapOf<Long, ThreadEntity>()
+            val dirtyThreadIds = LinkedHashSet<Long>()
             val ctx = SyncBatchContext(
                 forceFull = forceFull,
-                manualOverrides = manualOverrides,
-                blockedKeywords = blockedKeywords,
+                manualOverrides = snapshot.manualOverrides,
+                blockedKeywords = snapshot.blockedKeywords,
                 existingThreads = existingThreads,
-                existingStarred = existingStarred,
-                recentOtpCutoff = recentOtpCutoff
+                dirtyThreadIds = dirtyThreadIds,
+                existingStarred = snapshot.existingStarred,
+                recentOtpCutoff = System.currentTimeMillis() - RECENT_OTP_WINDOW_MS
             )
             val cols = CursorColumns(c)
             val msgBatch = ArrayList<MessageEntity>(BATCH_SIZE)
@@ -213,8 +215,10 @@ class TelephonySmsSync(
                 msgBatch.add(processCursorRow(c, cols, ctx))
                 processed++
                 if (msgBatch.size >= BATCH_SIZE) {
-                    flushBatch(existingThreads.values.toList(), msgBatch)
+                    val batchThreads = dirtyThreadIds.mapNotNull { existingThreads[it] }
+                    dbMutex.withLock { flushBatch(batchThreads, msgBatch) }
                     msgBatch.clear()
+                    dirtyThreadIds.clear()
                     _syncState.value = SyncState(
                         isSyncing = true,
                         importedCount = processed,
@@ -224,8 +228,10 @@ class TelephonySmsSync(
             }
 
             if (msgBatch.isNotEmpty()) {
-                flushBatch(existingThreads.values.toList(), msgBatch)
+                val batchThreads = dirtyThreadIds.mapNotNull { existingThreads[it] }
+                dbMutex.withLock { flushBatch(batchThreads, msgBatch) }
                 msgBatch.clear()
+                dirtyThreadIds.clear()
             }
 
             _syncState.value = SyncState(
@@ -234,17 +240,25 @@ class TelephonySmsSync(
                 totalCount = total
             )
             if (!forceFull) {
-                reconcileLocked()
+                reconcile()
             }
             return true
         }
     }
+
+    private data class SyncSnapshot(
+        val lastTimestamp: Long,
+        val manualOverrides: Map<String, SenderRuleEntity>,
+        val blockedKeywords: List<BlockedKeywordRule>,
+        val existingStarred: Set<Long>
+    )
 
     private data class SyncBatchContext(
         val forceFull: Boolean,
         val manualOverrides: Map<String, SenderRuleEntity>,
         val blockedKeywords: List<BlockedKeywordRule>,
         val existingThreads: MutableMap<Long, ThreadEntity>,
+        val dirtyThreadIds: MutableSet<Long>,
         val existingStarred: Set<Long>,
         val recentOtpCutoff: Long
     )
@@ -321,6 +335,7 @@ class TelephonySmsSync(
             preservedMeta = preservedThreadMeta,
             recentOtpCutoff = ctx.recentOtpCutoff
         )
+        ctx.dirtyThreadIds.add(threadId)
 
         return MessageEntity(
             smsId = smsId,
@@ -435,9 +450,32 @@ class TelephonySmsSync(
         context.getSharedPreferences(LOCAL_READ_OVERRIDES_PREFS, Context.MODE_PRIVATE)
     }
 
+    private val localReadOverridesLock = Any()
+
+    @Volatile
+    private var localReadOverridesCache: MutableMap<Long, Boolean>? = null
+
+    private fun getOrLoadOverridesLocked(): MutableMap<Long, Boolean> {
+        localReadOverridesCache?.let { return it }
+        val loaded = HashMap<Long, Boolean>()
+        localReadPrefs.all.entries.forEach { (key, value) ->
+            val smsId = key.toLongOrNull()
+            val readState = value as? Boolean
+            if (smsId != null && smsId > 0L && readState != null) {
+                loaded[smsId] = readState
+            }
+        }
+        localReadOverridesCache = loaded
+        return loaded
+    }
+
     fun recordLocalReadOverrides(smsIds: Collection<Long>, isRead: Boolean) {
         val positiveIds = smsIds.filter { it > 0L }
         if (positiveIds.isEmpty()) return
+        synchronized(localReadOverridesLock) {
+            val cache = getOrLoadOverridesLocked()
+            positiveIds.forEach { cache[it] = isRead }
+        }
         localReadPrefs.edit().apply {
             positiveIds.forEach { putBoolean(it.toString(), isRead) }
         }.apply()
@@ -446,20 +484,23 @@ class TelephonySmsSync(
     fun clearLocalReadOverrides(smsIds: Collection<Long>) {
         val positiveIds = smsIds.filter { it > 0L }
         if (positiveIds.isEmpty()) return
+        synchronized(localReadOverridesLock) {
+            val cache = getOrLoadOverridesLocked()
+            positiveIds.forEach { cache.remove(it) }
+        }
         localReadPrefs.edit().apply {
             positiveIds.forEach { remove(it.toString()) }
         }.apply()
     }
 
-    private fun loadLocalReadOverrides(): Map<Long, Boolean> =
-        localReadPrefs.all.entries.mapNotNull { (key, value) ->
-            val smsId = key.toLongOrNull() ?: return@mapNotNull null
-            val readState = value as? Boolean ?: return@mapNotNull null
-            smsId to readState
-        }.toMap()
+    private fun snapshotLocalReadOverrides(): Map<Long, Boolean> = synchronized(localReadOverridesLock) {
+        val cache = getOrLoadOverridesLocked()
+        if (cache.isEmpty()) emptyMap() else HashMap(cache)
+    }
 
-    private suspend fun reconcileLocked(): Boolean {
+    private fun queryProviderReadStates(): Pair<Map<Long, Boolean>, Long>? {
         val providerStates = HashMap<Long, Boolean>()
+        var maxProviderId = 0L
         val cursor = runCatching {
             context.contentResolver.query(
                 Telephony.Sms.CONTENT_URI,
@@ -468,29 +509,49 @@ class TelephonySmsSync(
                 null,
                 null
             )
-        }.getOrNull() ?: return false
+        }.getOrNull() ?: return null
 
         cursor.use { c ->
             val idIdx = c.getColumnIndexOrThrow(Telephony.Sms._ID)
             val readIdx = c.getColumnIndexOrThrow(Telephony.Sms.READ)
             while (c.moveToNext()) {
-                providerStates[c.getLong(idIdx)] = c.getInt(readIdx) == 1
+                val id = c.getLong(idIdx)
+                providerStates[id] = c.getInt(readIdx) == 1
+                if (id > maxProviderId) maxProviderId = id
             }
         }
+        return providerStates to maxProviderId
+    }
 
-        val localOverrides = loadLocalReadOverrides()
+    private suspend fun reconcile(): Boolean {
+        val (providerStates, maxProviderId) = queryProviderReadStates() ?: return false
+        return dbMutex.withLock {
+            reconcileDbLocked(providerStates, maxProviderId)
+        }
+    }
+
+    private suspend fun reconcileDbLocked(
+        providerStates: Map<Long, Boolean>,
+        maxProviderId: Long
+    ): Boolean {
+        val localOverrides = snapshotLocalReadOverrides()
         val clearedOverrides = ArrayList<Long>()
         val roomStates = messageDao.getAllPositiveIdStates()
+        val seenRoomIds = if (localOverrides.isNotEmpty()) HashSet<Long>(roomStates.size) else null
         val deletedIds = ArrayList<Long>()
         val affectedThreads = HashSet<Long>()
 
         for (row in roomStates) {
+            seenRoomIds?.add(row.smsId)
             val providerRead = providerStates[row.smsId]
             val localOverride = localOverrides[row.smsId]
             when {
                 providerRead == null -> {
-                    deletedIds.add(row.smsId)
-                    affectedThreads.add(row.threadId)
+                    // Ignore rows inserted into the provider after the unlocked snapshot was taken.
+                    if (maxProviderId <= 0L || row.smsId <= maxProviderId) {
+                        deletedIds.add(row.smsId)
+                        affectedThreads.add(row.threadId)
+                    }
                 }
                 localOverride != null -> {
                     if (providerRead == localOverride) {
@@ -504,6 +565,15 @@ class TelephonySmsSync(
                 providerRead != row.isRead -> {
                     messageDao.setReadById(row.smsId, providerRead)
                     affectedThreads.add(row.threadId)
+                }
+            }
+        }
+
+        // Prune overrides whose messages no longer exist in Room (e.g. removed outside reconcile).
+        if (seenRoomIds != null) {
+            localOverrides.keys.forEach { smsId ->
+                if (smsId !in seenRoomIds) {
+                    clearedOverrides.add(smsId)
                 }
             }
         }
@@ -543,15 +613,51 @@ class TelephonySmsSync(
         messages: List<MessageEntity>
     ) {
         if (threads.isNotEmpty()) {
-            threadDao.upsertAll(threads)
+            val mergedThreads = threads.map { candidate ->
+                val current = threadDao.getById(candidate.threadId)
+                if (current == null) candidate else mergeThreadWithLiveState(current, candidate)
+            }
+            threadDao.upsertAll(mergedThreads)
         }
         if (messages.isNotEmpty()) {
-            messageDao.upsertAll(messages)
+            val currentStarred = messageDao.getStarredIds().toHashSet()
+            val mergedMessages = if (currentStarred.isEmpty()) {
+                messages
+            } else {
+                messages.map { msg ->
+                    if (!msg.isStarred && msg.smsId in currentStarred) msg.copy(isStarred = true) else msg
+                }
+            }
+            messageDao.upsertAll(mergedMessages)
         }
         // Recompute unread counts from the persisted messages so interrupted syncs never drift.
         messages.map { it.threadId }.distinct().forEach { tid ->
             threadDao.setUnreadCount(tid, messageDao.countUnreadInThread(tid))
         }
+    }
+
+    private fun mergeThreadWithLiveState(
+        current: ThreadEntity,
+        candidate: ThreadEntity
+    ): ThreadEntity {
+        val isCandidateNewer = candidate.lastMessageAt >= current.lastMessageAt
+        return ThreadEntity(
+            threadId = candidate.threadId,
+            rawAddress = if (isCandidateNewer) candidate.rawAddress else current.rawAddress,
+            normalizedSender = current.normalizedSender,
+            displayName = current.displayName,
+            category = if (isCandidateNewer) candidate.category else current.category,
+            snippet = if (isCandidateNewer) candidate.snippet else current.snippet,
+            lastMessageAt = if (isCandidateNewer) candidate.lastMessageAt else current.lastMessageAt,
+            unreadCount = current.unreadCount,
+            isPinned = current.isPinned,
+            preferredSubId = if (candidate.preferredSubId > 0) candidate.preferredSubId else current.preferredSubId,
+            lastOtpCode = if (isCandidateNewer) {
+                candidate.lastOtpCode ?: current.lastOtpCode
+            } else {
+                current.lastOtpCode ?: candidate.lastOtpCode
+            }
+        )
     }
 
     companion object {

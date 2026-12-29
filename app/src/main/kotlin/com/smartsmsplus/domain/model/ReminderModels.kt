@@ -29,26 +29,32 @@ enum class ReminderStatus {
 }
 
 object ReminderTimeHints {
+    const val TIME_NOT_FOUND_NOTE = "Time not found"
     const val DEFAULT_TIME_NOTE = "Default 9:00 AM"
 
-    fun appendDefaultTimeNote(details: String): String {
-        val trimmed = details.trim()
+    fun appendMissingTimeNote(details: String): String {
+        val cleaned = stripDefaultTimeNote(details)
         return when {
-            trimmed.contains(DEFAULT_TIME_NOTE, ignoreCase = true) -> trimmed
-            trimmed.isEmpty() -> DEFAULT_TIME_NOTE
-            else -> "$trimmed · $DEFAULT_TIME_NOTE"
+            cleaned.contains(TIME_NOT_FOUND_NOTE, ignoreCase = true) -> cleaned
+            cleaned.isEmpty() -> TIME_NOT_FOUND_NOTE
+            else -> "$cleaned · $TIME_NOT_FOUND_NOTE"
         }
     }
 
+    fun appendDefaultTimeNote(details: String): String = appendMissingTimeNote(details)
+
     fun stripDefaultTimeNote(details: String): String =
         details
-            .replace(Regex("\\s*·?\\s*Default 9:00 AM\\s*", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\s*·?\\s*(?:Time not found|Default 9:00 AM)\\s*", RegexOption.IGNORE_CASE), " ")
             .replace(Regex("^\\s*·\\s*|\\s*·\\s*$"), "")
             .replace(Regex("\\s{2,}"), " ")
             .trim()
 
-    fun hasDefaultTimeNote(details: String): Boolean =
-        details.contains(DEFAULT_TIME_NOTE, ignoreCase = true)
+    fun hasMissingTimeNote(details: String): Boolean =
+        details.contains(TIME_NOT_FOUND_NOTE, ignoreCase = true) ||
+            details.contains(DEFAULT_TIME_NOTE, ignoreCase = true)
+
+    fun hasDefaultTimeNote(details: String): Boolean = hasMissingTimeNote(details)
 }
 
 data class ReminderItem(

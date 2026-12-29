@@ -3,6 +3,7 @@ package com.smartsmsplus.data.repository
 import com.smartsmsplus.data.db.MessageDao
 import com.smartsmsplus.data.db.ReminderDao
 import com.smartsmsplus.data.db.ReminderEntity
+import com.smartsmsplus.domain.model.DisplayFormatters
 import com.smartsmsplus.domain.model.ReminderItem
 import com.smartsmsplus.domain.model.ReminderLeadTime
 import com.smartsmsplus.domain.model.ReminderParseResult
@@ -36,11 +37,13 @@ class ReminderRepository(
         body: String,
         timestamp: Long
     ): Boolean = withContext(Dispatchers.IO) {
+        val incomingSenderKey = DisplayFormatters.normalizeSenderKey(rawAddress)
         when (val parsed = parser.parse(rawAddress, body, timestamp)) {
             is ReminderParseResult.None -> false
             is ReminderParseResult.Cancellation -> {
                 val refId = parsed.referenceId ?: return@withContext false
                 val matches = reminderDao.findActiveByReferenceId(refId)
+                    .filter { isSameOriginalSender(it, incomingSenderKey) }
                 matches.forEach { entity ->
                     reminderDao.updateStatus(entity.id, ReminderStatus.CANCELLED.name)
                     scheduler.cancel(entity.id)
@@ -58,21 +61,23 @@ class ReminderRepository(
 
                 val leadMinutes = draft.type.defaultLeadMinutes
                 val remindAt = ReminderLeadTime.computeRemindAt(draft.eventTimeMillis, leadMinutes)
-                val targetStatus = if (draft.hasAmbiguousDate) {
+                val targetStatus = if (draft.hasAmbiguousDate || !draft.hasExplicitTime) {
                     ReminderStatus.NEEDS_CONFIRMATION
                 } else {
                     ReminderStatus.ACTIVE
                 }
                 val resolvedDetails = if (draft.hasExplicitTime) {
-                    draft.details
+                    ReminderTimeHints.stripDefaultTimeNote(draft.details)
                 } else {
-                    ReminderTimeHints.appendDefaultTimeNote(draft.details)
+                    ReminderTimeHints.appendMissingTimeNote(draft.details)
                 }
 
-                // Deduplicate repeat confirmation SMS carrying the same PNR/booking ID by updating it.
+                // Deduplicate repeat confirmation SMS carrying the same PNR/booking ID from the same sender.
                 val existingByRef = draft.referenceId?.let { ref ->
                     reminderDao.findActiveByReferenceId(ref)
-                        .firstOrNull { it.type == draft.type.name }
+                        .firstOrNull {
+                            it.type == draft.type.name && isSameOriginalSender(it, incomingSenderKey)
+                        }
                 }
 
                 if (existingByRef != null) {
@@ -229,6 +234,15 @@ class ReminderRepository(
 
     fun suggestType(rawAddress: String, body: String): ReminderType =
         parser.suggestType(rawAddress, body)
+
+    private suspend fun isSameOriginalSender(
+        entity: ReminderEntity,
+        incomingSenderKey: String
+    ): Boolean {
+        val originalSmsId = entity.smsId ?: return false
+        val originalMessage = messageDao.getById(originalSmsId) ?: return false
+        return DisplayFormatters.normalizeSenderKey(originalMessage.address) == incomingSenderKey
+    }
 
     private fun ReminderEntity.toDomain(): ReminderItem = ReminderItem(
         id = id,

@@ -470,10 +470,14 @@ fun InboxScreen(
                                 location = item.location,
                                 eventTimeMillis = item.eventTimeMillis,
                                 leadMinutes = item.leadMinutes,
-                                hasExplicitTime = !com.smartsmsplus.domain.model.ReminderTimeHints.hasDefaultTimeNote(item.details),
+                                hasExplicitTime = !com.smartsmsplus.domain.model.ReminderTimeHints.hasMissingTimeNote(item.details),
                                 hasAmbiguousDate = item.status == com.smartsmsplus.domain.model.ReminderStatus.NEEDS_CONFIRMATION,
                                 ambiguityReason = if (item.status == com.smartsmsplus.domain.model.ReminderStatus.NEEDS_CONFIRMATION) {
-                                    "Date from SMS may be ambiguous — please confirm before scheduling."
+                                    if (com.smartsmsplus.domain.model.ReminderTimeHints.hasMissingTimeNote(item.details)) {
+                                        "Time not found in SMS — please set a time before scheduling."
+                                    } else {
+                                        "Date from SMS may be ambiguous — please confirm before scheduling."
+                                    }
                                 } else {
                                     null
                                 }

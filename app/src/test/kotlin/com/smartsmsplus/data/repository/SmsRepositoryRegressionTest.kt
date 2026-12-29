@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -513,7 +514,7 @@ class SmsRepositoryRegressionTest {
         assertEquals(ReminderStatus.NEEDS_CONFIRMATION.name, ambiguous?.status)
         assertEquals(initialAlarms, alarmManager.scheduledAlarms.size)
 
-        // Bill due date with no time -> marked with Default 9:00 AM note
+        // Bill due date with no time -> held in NEEDS_CONFIRMATION with no alarm scheduled
         repo.processIncomingSms(
             smsId = 2L,
             threadId = 2L,
@@ -521,10 +522,97 @@ class SmsRepositoryRegressionTest {
             body = "HDFC Credit Card ending XX1234 bill due on 05 Jan 2027. Total amount due Rs. 4,500.",
             timestamp = received
         )
-        val defaultTimeBill = db.reminderDao().getBySmsId(2L)
-        assertNotNull(defaultTimeBill)
-        assertEquals(ReminderStatus.ACTIVE.name, defaultTimeBill?.status)
-        assertTrue(ReminderTimeHints.hasDefaultTimeNote(defaultTimeBill!!.details))
+        val missingTimeBill = db.reminderDao().getBySmsId(2L)
+        assertNotNull(missingTimeBill)
+        assertEquals(ReminderStatus.NEEDS_CONFIRMATION.name, missingTimeBill?.status)
+        assertTrue(ReminderTimeHints.hasMissingTimeNote(missingTimeBill!!.details))
+        assertEquals(ReminderTimeHints.TIME_NOT_FOUND_NOTE, missingTimeBill.details.substringAfterLast("· ").trim())
+        assertFalse(missingTimeBill.details.contains(ReminderTimeHints.DEFAULT_TIME_NOTE, ignoreCase = true))
+        assertEquals(initialAlarms, alarmManager.scheduledAlarms.size)
+    }
+
+    @Test
+    fun reminderCancellationRequiresOriginalSender() = runBlocking {
+        val ist = ZoneId.of("Asia/Kolkata")
+        val received = LocalDateTime.of(2026, 12, 27, 10, 0).atZone(ist).toInstant().toEpochMilli()
+        val repo = ReminderRepository(
+            reminderDao = db.reminderDao(),
+            messageDao = db.messageDao(),
+            parser = ReminderParser(),
+            scheduler = ReminderScheduler(app)
+        )
+
+        // Seed original thread & message so sender lookup can resolve smsId = 10L
+        seedThread(threadId = 10L, sender = "IRCTCS", category = Category.TRANSACTIONS.name)
+        seedMessage(
+            smsId = 10L,
+            threadId = 10L,
+            address = "VM-IRCTCS-S",
+            body = "PNR: 4521893041, Train No: 12727, DOJ: 05 Jan 2027, Dep: 17:15. Ticket confirmed.",
+            timestamp = received,
+            category = Category.TRANSACTIONS.name
+        )
+        repo.processIncomingSms(
+            smsId = 10L,
+            threadId = 10L,
+            rawAddress = "VM-IRCTCS-S",
+            body = "PNR: 4521893041, Train No: 12727, DOJ: 05 Jan 2027, Dep: 17:15. Ticket confirmed.",
+            timestamp = received
+        )
+        assertEquals(ReminderStatus.ACTIVE.name, db.reminderDao().getBySmsId(10L)?.status)
+
+        // Spoofed/different sender with same PNR must NOT cancel the reminder
+        val spoofCancelled = repo.processIncomingSms(
+            smsId = 11L,
+            threadId = 11L,
+            rawAddress = "JK-SCAM-P",
+            body = "PNR: 4521893041 has been cancelled.",
+            timestamp = received + 60_000L
+        )
+        assertFalse(spoofCancelled)
+        assertEquals(ReminderStatus.ACTIVE.name, db.reminderDao().getBySmsId(10L)?.status)
+
+        // Same sender under a different DLT header SHOULD cancel the reminder
+        val legitCancelled = repo.processIncomingSms(
+            smsId = 12L,
+            threadId = 10L,
+            rawAddress = "AD-IRCTCS-T",
+            body = "PNR: 4521893041 has been cancelled.",
+            timestamp = received + 120_000L
+        )
+        assertTrue(legitCancelled)
+        assertEquals(ReminderStatus.CANCELLED.name, db.reminderDao().getBySmsId(10L)?.status)
+    }
+
+    @Test
+    fun reconcilePrunesStaleOverridesAndDeleteClearsOverrides() = runBlocking {
+        seedThread(threadId = 20L, sender = "HDFCBK", category = Category.TRANSACTIONS.name, unreadCount = 1)
+        seedMessage(
+            smsId = 201L,
+            threadId = 20L,
+            address = "HDFCBK",
+            body = "Live msg",
+            timestamp = fakeNowMs,
+            category = Category.TRANSACTIONS.name,
+            isRead = false
+        )
+        fakeProvider.rows[201L] = FakeSmsRow(201L, 20L, "HDFCBK", "Live msg", fakeNowMs, isRead = false)
+
+        // Record an override for a live message and a stale override for a deleted/missing message (999L)
+        smsSync.recordLocalReadOverrides(listOf(201L, 999L), isRead = true)
+        val prefs = app.getSharedPreferences("local_read_overrides", android.content.Context.MODE_PRIVATE)
+        assertTrue(prefs.contains("201"))
+        assertTrue(prefs.contains("999"))
+
+        assertTrue(smsSync.reconcileWithProvider())
+        // Live override stays (provider is still unread), stale override is pruned
+        assertTrue(prefs.contains("201"))
+        assertFalse(prefs.contains("999"))
+
+        // Permanent deletion clears the live message's override too
+        val deleted = repository.deleteMessagePermanently(201L, 20L)
+        assertTrue(deleted.isSuccess)
+        assertFalse(prefs.contains("201"))
     }
 
     private suspend fun seedThread(
