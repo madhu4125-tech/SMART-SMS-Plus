@@ -104,6 +104,9 @@ class SmartSmsApp : Application() {
         super.onCreate()
         container = AppContainer(this)
         container.notifier.ensureChannels()
+        container.applicationScope.launch {
+            com.smartsmsplus.data.backup.SmsBackupManager.cleanupLeftoverTempFiles(cacheDir)
+        }
         AutoCleanupWorker.schedule(this)
         registerSmsObserver()
     }

@@ -159,4 +159,37 @@ class SmsBackupCodecTest {
         assertEquals(d3, d4)
         assertFalse(d1 == d5)
     }
+
+    @Test
+    fun rejectsOversizedBackupFileBeforeDecrypting() {
+        val out = ByteArrayOutputStream()
+        SmsBackupCodec.encodeStream(
+            output = out,
+            password = "secret",
+            exportedAt = 1_000L,
+            records = sequenceOf(
+                SmsBackupRecord("9876543210", "Hello world message", 1_000L, 1, true, true, -1)
+            ),
+            iterations = 2_000
+        )
+        val encrypted = out.toByteArray()
+
+        val tempFile = File.createTempFile("sms_oversized_", ".ndjson")
+        try {
+            val res = SmsBackupCodec.decryptAndVerify(
+                ByteArrayInputStream(encrypted),
+                password = "secret",
+                verifiedPlaintextFile = tempFile,
+                maxEncryptedBytes = (encrypted.size - 1).toLong()
+            )
+            assertTrue(res.isFailure)
+            assertTrue(res.exceptionOrNull()?.message?.contains("too large") == true)
+            assertFalse(tempFile.exists())
+        } finally {
+            tempFile.delete()
+        }
+
+        assertTrue(runCatching { SmsBackupCodec.validateBackupFileSize(SmsBackupCodec.MAX_ENCRYPTED_BYTES) }.isSuccess)
+        assertTrue(runCatching { SmsBackupCodec.validateBackupFileSize(SmsBackupCodec.MAX_ENCRYPTED_BYTES + 1L) }.isFailure)
+    }
 }

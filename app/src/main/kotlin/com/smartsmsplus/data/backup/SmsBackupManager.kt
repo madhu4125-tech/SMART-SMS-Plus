@@ -191,6 +191,7 @@ class SmsBackupManager(
     ): Result<SmsBackupPreview> = withContext(Dispatchers.IO) {
         runCatching {
             SmsBackupCodec.validatePassword(password)
+            validateUriFileSize(uri)
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 SmsBackupCodec.decryptAndVerify(stream, password).getOrThrow()
             } ?: error("Could not open backup file for reading.")
@@ -207,8 +208,9 @@ class SmsBackupManager(
             check(isDefaultSmsApp()) {
                 "Set SMART SMS+ as default SMS app to restore SMS messages."
             }
+            validateUriFileSize(uri)
 
-            val tempFile = File.createTempFile("sms_restore_", ".ndjson", context.cacheDir)
+            val tempFile = File.createTempFile(RESTORE_TEMP_PREFIX, RESTORE_TEMP_SUFFIX, context.cacheDir)
             try {
                 // Fully decrypt & verify GCM authentication tag BEFORE inserting anything into the inbox.
                 val preview = context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -356,10 +358,45 @@ class SmsBackupManager(
         val pinnedSenders: MutableSet<String> = LinkedHashSet()
     }
 
+    private fun validateUriFileSize(uri: Uri) {
+        val reportedSize = runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val idx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                if (idx < 0 || cursor.isNull(idx)) null else cursor.getLong(idx)
+            }
+        }.getOrNull()
+        if (reportedSize != null && reportedSize >= 0L) {
+            SmsBackupCodec.validateBackupFileSize(reportedSize)
+        }
+    }
+
     companion object {
         private const val BATCH_SIZE = 200
         internal const val EXPORT_TEMP_PREFIX = "sms_export_"
         internal const val EXPORT_TEMP_SUFFIX = ".smssms"
+        internal const val RESTORE_TEMP_PREFIX = "sms_restore_"
+        internal const val RESTORE_TEMP_SUFFIX = ".ndjson"
+
+        internal fun cleanupLeftoverTempFiles(cacheDir: File): Int {
+            val stale = cacheDir.listFiles()?.filter { file ->
+                file.isFile && (
+                    (file.name.startsWith(RESTORE_TEMP_PREFIX) && file.name.endsWith(RESTORE_TEMP_SUFFIX)) ||
+                        (file.name.startsWith(EXPORT_TEMP_PREFIX) && file.name.endsWith(EXPORT_TEMP_SUFFIX))
+                    )
+            }.orEmpty()
+            var removed = 0
+            stale.forEach { file ->
+                if (file.delete()) removed++
+            }
+            return removed
+        }
 
         internal fun writeToTempThenCopy(
             cacheDir: File,

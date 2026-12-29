@@ -58,6 +58,25 @@ class SmsBackupManagerTest {
         }
     }
 
+    @Test
+    fun cleanupLeftoverTempFilesDeletesOnlyBackupTempFiles() {
+        val cacheDir = Files.createTempDirectory("sms_backup_cleanup").toFile()
+        try {
+            val staleRestore = File(cacheDir, "sms_restore_12345.ndjson").apply { writeText("temp") }
+            val staleExport = File(cacheDir, "sms_export_67890.smssms").apply { writeText("temp") }
+            val unrelated = File(cacheDir, "other_cache.tmp").apply { writeText("keep") }
+
+            val removed = SmsBackupManager.cleanupLeftoverTempFiles(cacheDir)
+
+            assertEquals(2, removed)
+            assertFalse(staleRestore.exists())
+            assertFalse(staleExport.exists())
+            assertTrue(unrelated.exists())
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
     private fun leftoverExports(dir: File): List<File> =
         dir.listFiles()?.filter { it.name.startsWith(SmsBackupManager.EXPORT_TEMP_PREFIX) }.orEmpty()
 }
