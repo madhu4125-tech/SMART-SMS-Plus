@@ -86,6 +86,18 @@ class SmsBackupManagerTest {
         assertEquals(ExportRowDisposition.EXCLUDE_CATEGORY, SmsBackupManager.classifyExportRow("PROMOTIONS"))
         assertEquals(ExportRowDisposition.EXCLUDE_CATEGORY, SmsBackupManager.classifyExportRow("SPAM"))
         assertEquals(ExportRowDisposition.INCLUDE_UNSYNCED, SmsBackupManager.classifyExportRow(null))
+        assertEquals(ExportRowDisposition.EXCLUDE_CATEGORY, SmsBackupManager.classifyExportRow(null, "OTP"))
+        assertEquals(ExportRowDisposition.EXCLUDE_CATEGORY, SmsBackupManager.classifyExportRow(null, "PROMOTIONS"))
+        assertEquals(ExportRowDisposition.EXCLUDE_CATEGORY, SmsBackupManager.classifyExportRow(null, "SPAM"))
+        assertEquals(ExportRowDisposition.INCLUDE_UNSYNCED, SmsBackupManager.classifyExportRow(null, "PERSONAL"))
+        assertEquals(ExportRowDisposition.INCLUDE_UNSYNCED, SmsBackupManager.classifyExportRow(null, "TRANSACTIONS"))
+        assertEquals(ExportRowDisposition.INCLUDE_UNSYNCED, SmsBackupManager.classifyExportRow(null, "OTHERS"))
+
+        val engine = com.smartsmsplus.domain.categorizer.RuleEngine()
+        val otpCat = engine.categorize("VM-HDFCBK-S", "Your OTP is 482910. Do not share.", false, emptyMap(), emptyList()).category.name
+        val personalCat = engine.categorize("+919876543210", "Hey, see you at 6pm", true, emptyMap(), emptyList()).category.name
+        assertEquals(ExportRowDisposition.EXCLUDE_CATEGORY, SmsBackupManager.classifyExportRow(null, otpCat))
+        assertEquals(ExportRowDisposition.INCLUDE_UNSYNCED, SmsBackupManager.classifyExportRow(null, personalCat))
 
         val msg = SmsBackupManager.formatExportMessage(
             SmsBackupExportSummary(

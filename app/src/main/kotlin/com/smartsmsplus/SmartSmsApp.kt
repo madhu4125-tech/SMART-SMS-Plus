@@ -70,6 +70,9 @@ class AppContainer(context: Context) {
             threadDao = database.threadDao(),
             messageDao = database.messageDao(),
             smsSync = smsSync,
+            ruleDao = database.ruleDao(),
+            ruleEngine = ruleEngine,
+            contactResolver = contactResolver,
             applicationScope = applicationScope,
             notifier = notifier
         )
