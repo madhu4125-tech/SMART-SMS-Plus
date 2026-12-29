@@ -71,4 +71,19 @@ class DisplayFormattersTest {
             .atZone(ist).toInstant().toEpochMilli()
         assertEquals("05/01/25", DisplayFormatters.formatSmsDate(earlier, ist))
     }
+
+    @Test
+    fun formatsDialableNumbersWithCountryCodePlus() {
+        assertEquals("+919037226098", DisplayFormatters.formatDialableNumber("919037226098"))
+        assertEquals("+919037226098", DisplayFormatters.formatDialableNumber("+91 90372 26098"))
+        assertEquals("+919037226098", DisplayFormatters.formatDialableNumber("91-90372-26098"))
+        assertEquals("9037226098", DisplayFormatters.formatDialableNumber("9037226098"))
+        assertEquals("09037226098", DisplayFormatters.formatDialableNumber("09037226098"))
+        assertEquals("18001234567", DisplayFormatters.formatDialableNumber("1800-123-4567"))
+        assertEquals("00919037226098", DisplayFormatters.formatDialableNumber("00919037226098"))
+        assertEquals("+16505551234", DisplayFormatters.formatDialableNumber("+1 (650) 555-1234"))
+        assertEquals("+914424567890", DisplayFormatters.formatDialableNumber("91 44 2456 7890"))
+        assertEquals("910123456789", DisplayFormatters.formatDialableNumber("910123456789"))
+        assertEquals("", DisplayFormatters.formatDialableNumber("   "))
+    }
 }

@@ -74,6 +74,24 @@ object DisplayFormatters {
         }
     }
 
+    /**
+     * Normalizes a phone address for `tel:` URIs: keeps an existing leading `+`, strips
+     * formatting characters, and adds `+` for 12-digit `91XXXXXXXXXX` numbers delivered
+     * without a leading plus sign by the SMS provider.
+     */
+    fun formatDialableNumber(rawAddress: String): String {
+        val trimmed = rawAddress.trim()
+        if (trimmed.isEmpty()) return ""
+        val hasLeadingPlus = trimmed.startsWith('+')
+        val digits = trimmed.filter { it.isDigit() }
+        if (digits.isEmpty()) return ""
+        return when {
+            hasLeadingPlus -> "+$digits"
+            digits.length == 12 && digits.startsWith("91") && digits[2] != '0' -> "+$digits"
+            else -> digits
+        }
+    }
+
     fun monogramInitial(displayName: String): String {
         val candidate = displayName.trim().firstOrNull { it.isLetterOrDigit() }
         return candidate?.uppercaseChar()?.toString() ?: "#"

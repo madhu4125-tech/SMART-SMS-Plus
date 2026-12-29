@@ -491,12 +491,14 @@ private fun ConversationTopBar(
             if (thread != null && RuleEngine.looksNumericAddress(thread.rawAddress)) {
                 IconButton(
                     onClick = {
-                        val dialable = thread.rawAddress.trim().filter { it.isDigit() || it == '+' }
-                        val dialIntent = Intent(
-                            Intent.ACTION_DIAL,
-                            Uri.parse("tel:${Uri.encode(dialable, "+")}")
-                        )
-                        runCatching { context.startActivity(dialIntent) }
+                        val dialable = DisplayFormatters.formatDialableNumber(thread.rawAddress)
+                        if (dialable.isNotEmpty()) {
+                            val dialIntent = Intent(
+                                Intent.ACTION_DIAL,
+                                Uri.fromParts("tel", dialable, null)
+                            )
+                            runCatching { context.startActivity(dialIntent) }
+                        }
                     }
                 ) {
                     Icon(
@@ -949,11 +951,12 @@ private fun buildLinkifiedText(
 
     val phoneMatcher = Patterns.PHONE.matcher(body)
     while (phoneMatcher.find()) {
-        val digits = phoneMatcher.group().orEmpty().filter { it.isDigit() }
-        if (digits.length >= 7) {
+        val rawMatch = phoneMatcher.group().orEmpty()
+        val dialable = DisplayFormatters.formatDialableNumber(rawMatch)
+        if (dialable.count { it.isDigit() } >= 7) {
             addLink(
                 LinkAnnotation.Clickable(tag = "tel", styles = style) {
-                    onOpenUri("tel:${phoneMatcher.group()}")
+                    onOpenUri(Uri.fromParts("tel", dialable, null).toString())
                 },
                 start = phoneMatcher.start(),
                 end = phoneMatcher.end()

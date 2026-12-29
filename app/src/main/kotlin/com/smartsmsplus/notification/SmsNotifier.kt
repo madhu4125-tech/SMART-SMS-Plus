@@ -122,11 +122,14 @@ class SmsNotifier(private val context: Context) {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup("smart_sms_${category.name.lowercase()}")
 
-        if (category == Category.OTP || category == Category.TRANSACTIONS || category == Category.PERSONAL) {
-            val publicText = when (category) {
-                Category.OTP -> context.getString(com.smartsmsplus.R.string.public_otp_message)
-                Category.TRANSACTIONS -> context.getString(com.smartsmsplus.R.string.public_transaction_alert)
-                else -> context.getString(com.smartsmsplus.R.string.public_personal_message)
+        if (shouldRedactOnLockScreen(category, otpCode)) {
+            val publicText = when {
+                isOtpHero || category == Category.OTP ->
+                    context.getString(com.smartsmsplus.R.string.public_otp_message)
+                category == Category.TRANSACTIONS ->
+                    context.getString(com.smartsmsplus.R.string.public_transaction_alert)
+                else ->
+                    context.getString(com.smartsmsplus.R.string.public_personal_message)
             }
             val publicVersion = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(android.R.drawable.sym_action_chat)
@@ -365,5 +368,11 @@ class SmsNotifier(private val context: Context) {
         const val EXTRA_FOCUS_SMS_ID = "extra_focus_sms_id"
         const val EXTRA_OPEN_REMINDERS = "extra_open_reminders"
         private const val MMS_NOTICE_NOTIFICATION_ID = 88_001
+
+        internal fun shouldRedactOnLockScreen(category: Category, otpCode: String?): Boolean =
+            !otpCode.isNullOrBlank() ||
+                category == Category.OTP ||
+                category == Category.TRANSACTIONS ||
+                category == Category.PERSONAL
     }
 }
