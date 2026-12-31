@@ -38,79 +38,90 @@ class GitHubUpdater(private val context: Context) {
         repo: String,
         currentVersion: String
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
-        val url = URL("https://api.github.com/repos/$repo/releases/latest")
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 10_000
-            readTimeout = 10_000
-            setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "SMART-SMS-Plus")
+        if (!repoSlugRegex.matches(repo)) {
+            return@withContext UpdateCheckResult.Error("Invalid repository identifier.")
         }
-
         try {
-            val code = conn.responseCode
-            if (code == HttpURLConnection.HTTP_NOT_FOUND) {
-                return@withContext UpdateCheckResult.UpToDate(currentVersion)
-            }
-            if (code !in 200..299) {
-                return@withContext UpdateCheckResult.Error("GitHub returned HTTP $code")
-            }
+            val conn = openValidatedHttpsConnection(
+                rawUrl = "https://api.github.com/repos/$repo/releases/latest",
+                accept = "application/vnd.github+json",
+                connectTimeoutMs = 10_000,
+                readTimeoutMs = 10_000
+            )
+            try {
+                val code = conn.responseCode
+                if (code == HttpURLConnection.HTTP_NOT_FOUND) {
+                    return@withContext UpdateCheckResult.UpToDate(currentVersion)
+                }
+                if (code !in 200..299) {
+                    return@withContext UpdateCheckResult.Error("GitHub returned HTTP $code")
+                }
 
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val json = JSONObject(body)
-            val tagName = json.optString("tag_name").trim()
-            val notes = json.optString("body").trim().ifEmpty { "Bug fixes and improvements." }
+                val body = readBoundedUtf8(conn.inputStream, MAX_RELEASE_JSON_BYTES)
+                val json = JSONObject(body)
+                val tagName = json.optString("tag_name").trim()
+                val notes = json.optString("body").trim().ifEmpty { "Bug fixes and improvements." }
 
-            if (!VersionComparator.isNewerVersion(tagName, currentVersion)) {
-                return@withContext UpdateCheckResult.UpToDate(currentVersion)
-            }
+                if (!VersionComparator.isNewerVersion(tagName, currentVersion)) {
+                    return@withContext UpdateCheckResult.UpToDate(currentVersion)
+                }
 
-            val assets = json.optJSONArray("assets")
-            var apkName: String? = null
-            var apkUrl: String? = null
-            var apkSize = 0L
-            var shaUrl: String? = null
+                val assets = json.optJSONArray("assets")
+                var apkName: String? = null
+                var apkUrl: String? = null
+                var apkSize = 0L
+                var shaUrl: String? = null
 
-            if (assets != null) {
-                for (i in 0 until assets.length()) {
-                    val asset = assets.getJSONObject(i)
-                    val name = asset.optString("name")
-                    val downloadUrl = asset.optString("browser_download_url")
-                    when {
-                        name.endsWith(".apk", ignoreCase = true) &&
-                            !name.contains("unsigned", ignoreCase = true) -> {
-                            apkName = name
-                            apkUrl = downloadUrl
-                            apkSize = asset.optLong("size", 0L)
-                        }
-                        name.endsWith(".sha256", ignoreCase = true) -> {
-                            shaUrl = downloadUrl
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.getJSONObject(i)
+                        val name = asset.optString("name")
+                        val downloadUrl = asset.optString("browser_download_url")
+                        when {
+                            name.endsWith(".apk", ignoreCase = true) &&
+                                !name.contains("unsigned", ignoreCase = true) -> {
+                                apkName = name
+                                apkUrl = downloadUrl
+                                apkSize = asset.optLong("size", 0L)
+                            }
+                            name.endsWith(".sha256", ignoreCase = true) -> {
+                                shaUrl = downloadUrl
+                            }
                         }
                     }
                 }
-            }
 
-            if (apkName == null || apkUrl == null) {
-                return@withContext UpdateCheckResult.Error("Release $tagName has no signed APK yet.")
-            }
-            if (shaUrl.isNullOrBlank()) {
-                return@withContext UpdateCheckResult.Error("Release $tagName is missing its SHA-256 checksum.")
-            }
+                if (apkName == null || apkUrl == null) {
+                    return@withContext UpdateCheckResult.Error("Release $tagName has no signed APK yet.")
+                }
+                if (shaUrl.isNullOrBlank()) {
+                    return@withContext UpdateCheckResult.Error("Release $tagName is missing its SHA-256 checksum.")
+                }
+                validateHttpsGitHubUrl(apkUrl).getOrElse {
+                    return@withContext UpdateCheckResult.Error("Release $tagName has an untrusted APK URL.")
+                }
+                validateHttpsGitHubUrl(shaUrl).getOrElse {
+                    return@withContext UpdateCheckResult.Error("Release $tagName has an untrusted checksum URL.")
+                }
+                if (apkSize > MAX_APK_BYTES) {
+                    return@withContext UpdateCheckResult.Error("Update APK exceeds maximum allowed size.")
+                }
 
-            UpdateCheckResult.UpdateAvailable(
-                ReleaseInfo(
-                    tagName = tagName,
-                    notes = notes,
-                    apkName = apkName,
-                    apkDownloadUrl = apkUrl,
-                    apkSizeBytes = apkSize,
-                    sha256DownloadUrl = shaUrl
+                UpdateCheckResult.UpdateAvailable(
+                    ReleaseInfo(
+                        tagName = tagName,
+                        notes = notes,
+                        apkName = apkName,
+                        apkDownloadUrl = apkUrl,
+                        apkSizeBytes = apkSize,
+                        sha256DownloadUrl = shaUrl
+                    )
                 )
-            )
+            } finally {
+                conn.disconnect()
+            }
         } catch (e: Exception) {
             UpdateCheckResult.Error(e.message ?: "Could not check for updates")
-        } finally {
-            conn.disconnect()
         }
     }
 
@@ -121,23 +132,26 @@ class GitHubUpdater(private val context: Context) {
         runCatching {
             val shaUrl = release.sha256DownloadUrl?.takeIf { it.isNotBlank() }
                 ?: error("Missing SHA-256 checksum URL — update aborted.")
+            validateHttpsGitHubUrl(release.apkDownloadUrl).getOrThrow()
+            validateHttpsGitHubUrl(shaUrl).getOrThrow()
 
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+            val targetFile = resolveSafeApkFile(updatesDir, release.apkName).getOrThrow()
             // Keep only the latest downloaded APK.
             updatesDir.listFiles()?.forEach { it.delete() }
-            val targetFile = File(updatesDir, release.apkName)
 
-            val conn = (URL(release.apkDownloadUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "SMART-SMS-Plus")
-            }
+            val conn = openValidatedHttpsConnection(
+                rawUrl = release.apkDownloadUrl,
+                connectTimeoutMs = 15_000,
+                readTimeoutMs = 30_000
+            )
 
             try {
                 val code = conn.responseCode
                 check(code in 200..299) { "Download failed (HTTP $code)" }
-                val totalBytes = if (conn.contentLengthLong > 0) conn.contentLengthLong else release.apkSizeBytes
+                val reportedLength = conn.contentLengthLong
+                check(reportedLength <= MAX_APK_BYTES) { "Update APK exceeds maximum allowed size." }
+                val totalBytes = if (reportedLength > 0) reportedLength else release.apkSizeBytes
                 val digest = MessageDigest.getInstance("SHA-256")
                 var downloaded = 0L
 
@@ -147,9 +161,10 @@ class GitHubUpdater(private val context: Context) {
                         while (true) {
                             val read = input.read(buffer)
                             if (read <= 0) break
+                            downloaded += read
+                            check(downloaded <= MAX_APK_BYTES) { "Update APK exceeds maximum allowed size." }
                             output.write(buffer, 0, read)
                             digest.update(buffer, 0, read)
-                            downloaded += read
                             if (totalBytes > 0) {
                                 onProgress((downloaded.toFloat() / totalBytes).coerceIn(0f, 1f))
                             }
@@ -221,23 +236,105 @@ class GitHubUpdater(private val context: Context) {
     }
 
     private fun fetchExpectedSha256(shaUrl: String): String? = runCatching {
-        val conn = (URL(shaUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 10_000
-            readTimeout = 10_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "SMART-SMS-Plus")
-        }
+        val conn = openValidatedHttpsConnection(
+            rawUrl = shaUrl,
+            connectTimeoutMs = 10_000,
+            readTimeoutMs = 10_000
+        )
         try {
             if (conn.responseCode !in 200..299) return null
-            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val text = readBoundedUtf8(conn.inputStream, MAX_SHA256_BYTES)
             parseSha256Hex(text)
         } finally {
             conn.disconnect()
         }
     }.getOrNull()
 
+    private fun openValidatedHttpsConnection(
+        rawUrl: String,
+        accept: String? = null,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int
+    ): HttpURLConnection {
+        var currentUrl = rawUrl
+        repeat(MAX_REDIRECTS + 1) {
+            val validated = validateHttpsGitHubUrl(currentUrl).getOrThrow()
+            val conn = (validated.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "SMART-SMS-Plus")
+                if (accept != null) {
+                    setRequestProperty("Accept", accept)
+                }
+            }
+            val code = conn.responseCode
+            if (code in REDIRECT_CODES) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                require(!location.isNullOrBlank()) { "Redirect missing Location header." }
+                currentUrl = URL(validated, location).toString()
+            } else {
+                return conn
+            }
+        }
+        error("Too many redirects while contacting GitHub.")
+    }
+
+    private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int): String = input.use { stream ->
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(4 * 1024)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read <= 0) break
+            total += read
+            check(total <= maxBytes) { "Response exceeds maximum allowed size." }
+            out.write(buf, 0, read)
+        }
+        out.toString(Charsets.UTF_8.name())
+    }
+
     companion object {
         private val sha256HexRegex = Regex("^[0-9a-fA-F]{64}$")
+        private val repoSlugRegex = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+        private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+        private const val MAX_REDIRECTS = 5
+        internal const val MAX_RELEASE_JSON_BYTES = 1 * 1024 * 1024
+        internal const val MAX_SHA256_BYTES = 4 * 1024
+        internal const val MAX_APK_BYTES = 50L * 1024L * 1024L
+
+        fun validateHttpsGitHubUrl(rawUrl: String): Result<URL> = runCatching {
+            val url = URL(rawUrl.trim())
+            require(url.protocol.equals("https", ignoreCase = true)) {
+                "Only HTTPS update URLs are allowed."
+            }
+            val host = url.host.lowercase()
+            val allowed = host == "github.com" ||
+                host == "api.github.com" ||
+                host.endsWith(".githubusercontent.com")
+            require(allowed) { "Untrusted update host: $host" }
+            require(url.userInfo.isNullOrEmpty()) { "Credentials are not allowed in update URLs." }
+            url
+        }
+
+        fun resolveSafeApkFile(updatesDir: File, rawName: String): Result<File> = runCatching {
+            val trimmed = rawName.trim()
+            require(trimmed.isNotEmpty()) { "Update APK filename is empty." }
+            require(!trimmed.contains('/') && !trimmed.contains('\\') && !trimmed.contains("..")) {
+                "Invalid update APK filename."
+            }
+            require(trimmed.endsWith(".apk", ignoreCase = true)) {
+                "Update asset must be an .apk file."
+            }
+            val baseDir = updatesDir.canonicalFile
+            val target = File(baseDir, trimmed).canonicalFile
+            require(target.path.startsWith(baseDir.path + File.separator)) {
+                "Update APK path escaped cache directory."
+            }
+            target
+        }
 
         fun parseSha256Hex(raw: String?): String? {
             val token = raw?.trim()?.split(Regex("\\s+"))?.firstOrNull() ?: return null

@@ -258,10 +258,16 @@ class SmsBackupManager(
             }
             validateUriFileSize(uri)
 
+            // Pass 1: authenticate GCM tag and decompression limits in memory so unauthenticated
+            // plaintext never touches disk even if the process is killed mid-restore.
+            val preview = context.contentResolver.openInputStream(uri)?.use { stream ->
+                SmsBackupCodec.decryptAndVerify(stream, password, verifiedPlaintextFile = null).getOrThrow()
+            } ?: error("Could not open backup file for reading.")
+
             val tempFile = File.createTempFile(RESTORE_TEMP_PREFIX, RESTORE_TEMP_SUFFIX, context.cacheDir)
             try {
-                // Fully decrypt & verify GCM authentication tag BEFORE inserting anything into the inbox.
-                val preview = context.contentResolver.openInputStream(uri)?.use { stream ->
+                // Pass 2: stream the authenticated payload to tempFile for low-RAM row-by-row restore.
+                context.contentResolver.openInputStream(uri)?.use { stream ->
                     SmsBackupCodec.decryptAndVerify(stream, password, tempFile).getOrThrow()
                 } ?: error("Could not open backup file for reading.")
 

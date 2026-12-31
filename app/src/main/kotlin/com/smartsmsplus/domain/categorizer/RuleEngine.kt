@@ -214,11 +214,13 @@ class RuleEngine {
         body: String,
         blockedKeywords: List<BlockedKeywordRule>
     ): String? {
+        val totalDeadline = System.nanoTime() + TOTAL_REGEX_BUDGET_NANOS
         for (rule in blockedKeywords) {
             val pattern = rule.keyword.trim()
             if (pattern.isEmpty()) continue
             val matched = if (rule.isRegex) {
-                matchesRegexSafely(pattern, body, rawAddress)
+                System.nanoTime() <= totalDeadline &&
+                    matchesRegexSafely(pattern, body, rawAddress, totalDeadline)
             } else {
                 body.contains(pattern, ignoreCase = true) ||
                     rawAddress.contains(pattern, ignoreCase = true)
@@ -228,9 +230,14 @@ class RuleEngine {
         return null
     }
 
-    private fun matchesRegexSafely(pattern: String, body: String, rawAddress: String): Boolean {
+    private fun matchesRegexSafely(
+        pattern: String,
+        body: String,
+        rawAddress: String,
+        totalDeadline: Long
+    ): Boolean {
         val compiled = getOrCompilePattern(pattern) ?: return false
-        val deadline = System.nanoTime() + REGEX_TIMEOUT_NANOS
+        val deadline = minOf(System.nanoTime() + REGEX_TIMEOUT_NANOS, totalDeadline)
         return try {
             compiled.matcher(DeadlineCharSequence(body, deadline)).find() ||
                 compiled.matcher(DeadlineCharSequence(rawAddress, deadline)).find()
@@ -268,7 +275,7 @@ class RuleEngine {
         override val length: Int get() = delegate.length
 
         override fun get(index: Int): Char {
-            if ((checks++ and 0x3FF) == 0 && System.nanoTime() > deadlineNanos) {
+            if ((checks++ and 0xFF) == 0 && System.nanoTime() > deadlineNanos) {
                 throw RegexTimeoutException()
             }
             return delegate[index]
@@ -282,9 +289,11 @@ class RuleEngine {
         const val MAX_REGEX_LENGTH = 120
         const val MAX_CACHED_PATTERNS = 128
         private const val REGEX_TIMEOUT_NANOS = 50_000_000L // 50 ms per rule check
+        private const val TOTAL_REGEX_BUDGET_NANOS = 150_000_000L // 150 ms total per message
 
-        // Reject classic nested quantifier shapes that cause exponential backtracking (ReDoS).
+        // Reject classic nested quantifier shapes and backreferences that cause exponential backtracking (ReDoS).
         private val nestedQuantifierRegex = Regex("""\([^)]*[+*][^)]*\)\s*[+*?]|\([^)]*\|[^)]*\)\s*[+*]""")
+        private val backreferenceRegex = Regex("""\\[1-9]""")
 
         fun validateRegexPattern(rawPattern: String): Result<java.util.regex.Pattern> {
             val pattern = rawPattern.trim()
@@ -296,9 +305,9 @@ class RuleEngine {
                     IllegalArgumentException("Regex pattern is too long (max $MAX_REGEX_LENGTH characters)")
                 )
             }
-            if (nestedQuantifierRegex.containsMatchIn(pattern)) {
+            if (nestedQuantifierRegex.containsMatchIn(pattern) || backreferenceRegex.containsMatchIn(pattern)) {
                 return Result.failure(
-                    IllegalArgumentException("Unsafe nested quantifier in regex pattern")
+                    IllegalArgumentException("Unsafe nested quantifier or backreference in regex pattern")
                 )
             }
             return runCatching {

@@ -3,9 +3,6 @@ package com.smartsmsplus.notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.ClipData
-import android.content.ClipDescription
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -15,7 +12,6 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.os.Build
-import android.os.PersistableBundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.smartsmsplus.MainActivity
@@ -273,6 +269,12 @@ class SmsNotifier(private val context: Context) {
             putExtra(NotificationActionReceiver.EXTRA_REMINDER_ID, reminder.id)
         }
 
+        val publicReminder = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle(context.getString(com.smartsmsplus.R.string.app_name))
+            .setContentText("Upcoming reminder")
+            .build()
+
         val notification = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("${reminder.type.displayName}: ${reminder.title}")
@@ -280,6 +282,8 @@ class SmsNotifier(private val context: Context) {
             .setStyle(NotificationCompat.BigTextStyle().bigText(contentLine))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicReminder)
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
             .addAction(
@@ -422,18 +426,7 @@ class SmsNotifier(private val context: Context) {
     }
 
     private fun copyToClipboard(code: String) {
-        val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
-        val clip = ClipData.newPlainText("OTP", code).apply {
-            description.extras = PersistableBundle().apply {
-                val key = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    ClipDescription.EXTRA_IS_SENSITIVE
-                } else {
-                    "android.content.extra.IS_SENSITIVE"
-                }
-                putBoolean(key, true)
-            }
-        }
-        clipboard.setPrimaryClip(clip)
+        OtpClipboardHelper.copyOtp(context, code)
     }
 
     private fun channelFor(category: Category): String = when (category) {

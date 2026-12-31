@@ -230,4 +230,73 @@ class SmsBackupCodecTest {
             tempFile.delete()
         }
     }
+
+    @Test
+    fun legacyV1BackupsStillRestore() {
+        val sample = listOf(
+            SmsBackupRecord("9876543210", "Legacy v1 message", 1_767_000_000_000L, 1, true, true, -1, isStarred = true)
+        )
+        val out = ByteArrayOutputStream()
+        SmsBackupCodec.encodeStream(
+            output = out,
+            password = "secret",
+            exportedAt = 1_767_000_000_000L,
+            records = sample.asSequence(),
+            iterations = 2_000,
+            formatVersion = SmsBackupCodec.FORMAT_VERSION_V1
+        )
+        val tempFile = File.createTempFile("sms_v1_", ".ndjson")
+        try {
+            val preview = SmsBackupCodec.decryptAndVerify(
+                ByteArrayInputStream(out.toByteArray()),
+                password = "secret",
+                verifiedPlaintextFile = tempFile
+            ).getOrThrow()
+            assertEquals(1, preview.totalCount)
+            val decoded = mutableListOf<SmsBackupRecord>()
+            SmsBackupCodec.readVerifiedRecords(tempFile) { decoded.add(it) }
+            assertEquals(sample, decoded)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun rejectsTamperedV2HeaderAndDecompressionOrLineLimits() {
+        val out = ByteArrayOutputStream()
+        SmsBackupCodec.encodeStream(
+            output = out,
+            password = "secret",
+            exportedAt = 1_000L,
+            records = sequenceOf(
+                SmsBackupRecord("9876543210", "A".repeat(200), 1_000L, 1, true, true, -1)
+            ),
+            iterations = 2_000,
+            formatVersion = SmsBackupCodec.FORMAT_VERSION_V2
+        )
+        val encrypted = out.toByteArray()
+
+        // Downgrading the version byte in the header must fail AAD authentication.
+        val downgraded = encrypted.copyOf()
+        downgraded[8] = SmsBackupCodec.FORMAT_VERSION_V1.toByte()
+        assertTrue(SmsBackupCodec.decryptAndVerify(ByteArrayInputStream(downgraded), "secret").isFailure)
+
+        // Decompressed byte cap rejects gzip bombs even when encrypted size is tiny.
+        val bombRes = SmsBackupCodec.decryptAndVerify(
+            ByteArrayInputStream(encrypted),
+            password = "secret",
+            maxDecompressedBytes = 64L
+        )
+        assertTrue(bombRes.isFailure)
+        assertTrue(bombRes.exceptionOrNull()?.message?.contains("expanded size") == true)
+
+        // Line length cap rejects oversized single JSON records.
+        val lineRes = SmsBackupCodec.decryptAndVerify(
+            ByteArrayInputStream(encrypted),
+            password = "secret",
+            maxLineChars = 100
+        )
+        assertTrue(lineRes.isFailure)
+        assertTrue(lineRes.exceptionOrNull()?.message?.contains("line length") == true)
+    }
 }

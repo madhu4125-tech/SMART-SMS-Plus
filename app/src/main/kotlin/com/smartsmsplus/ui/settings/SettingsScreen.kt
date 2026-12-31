@@ -125,8 +125,13 @@ fun SettingsScreen(
                 onImportBackup(uri)
                     .onSuccess { summary ->
                         val base = "Imported ${summary.senderRulesCount} rules & ${summary.blockedKeywordsCount} blocked keywords"
-                        val msg = if (summary.skippedCount > 0) "$base (${summary.skippedCount} skipped)" else base
-                        snackbarHostState.showSnackbar(msg)
+                        val skipped = if (summary.skippedCount > 0) " (${summary.skippedCount} skipped)" else ""
+                        val sensitive = if (summary.skippedSensitivePrefs) {
+                            ". OTP auto-copy & cleanup timers were not changed — review them manually."
+                        } else {
+                            ""
+                        }
+                        snackbarHostState.showSnackbar(base + skipped + sensitive)
                     }
                     .onFailure { err ->
                         snackbarHostState.showSnackbar(err.message ?: "Import failed")
@@ -264,7 +269,7 @@ fun SettingsScreen(
 
             SectionHeader("Backup & Restore (Rules & Settings)")
             Text(
-                text = "Exports your manual sender rules, blocked keywords, and preferences as a local JSON file. SMS messages are not included.",
+                text = "Exports manual sender rules, blocked keywords, preferences, and reminders (including booking details) as an unencrypted local JSON file. SMS messages are not included. OTP auto-copy and auto-cleanup timers are never auto-enabled on import.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

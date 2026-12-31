@@ -12,7 +12,8 @@ import kotlinx.coroutines.withContext
 data class RestoreSummary(
     val senderRulesCount: Int,
     val blockedKeywordsCount: Int,
-    val skippedCount: Int = 0
+    val skippedCount: Int = 0,
+    val skippedSensitivePrefs: Boolean = false
 )
 
 class BackupManager(
@@ -46,7 +47,10 @@ class BackupManager(
         }
     }
 
-    suspend fun importFromUri(uri: Uri): Result<RestoreSummary> = withContext(Dispatchers.IO) {
+    suspend fun importFromUri(
+        uri: Uri,
+        applySensitiveSettings: Boolean = false
+    ): Result<RestoreSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val json = context.contentResolver.openInputStream(uri)?.use { stream ->
                 val out = java.io.ByteArrayOutputStream()
@@ -92,18 +96,26 @@ class BackupManager(
                 }
             }
 
+            val hasSensitiveSettings = payload.prefs.otpAutoCopy ||
+                payload.prefs.otpRetentionHours > 0 ||
+                payload.prefs.promoRetentionDays > 0 ||
+                payload.prefs.spamRetentionDays > 0
+
             prefsRepository.setThemeMode(payload.prefs.themeMode)
             prefsRepository.setUseDynamicColor(payload.prefs.useDynamicColor)
-            prefsRepository.setOtpAutoCopy(payload.prefs.otpAutoCopy)
-            prefsRepository.setOtpRetentionHours(payload.prefs.otpRetentionHours)
-            prefsRepository.setPromoRetentionDays(payload.prefs.promoRetentionDays)
-            prefsRepository.setSpamRetentionDays(payload.prefs.spamRetentionDays)
             prefsRepository.setMutedSenders(payload.prefs.mutedSenders)
+            if (applySensitiveSettings) {
+                prefsRepository.setOtpAutoCopy(payload.prefs.otpAutoCopy)
+                prefsRepository.setOtpRetentionHours(payload.prefs.otpRetentionHours)
+                prefsRepository.setPromoRetentionDays(payload.prefs.promoRetentionDays)
+                prefsRepository.setSpamRetentionDays(payload.prefs.spamRetentionDays)
+            }
 
             RestoreSummary(
                 senderRulesCount = payload.senderRules.size,
                 blockedKeywordsCount = payload.blockedKeywords.size,
-                skippedCount = payload.skippedCount
+                skippedCount = payload.skippedCount,
+                skippedSensitivePrefs = !applySensitiveSettings && hasSensitiveSettings
             )
         }
     }

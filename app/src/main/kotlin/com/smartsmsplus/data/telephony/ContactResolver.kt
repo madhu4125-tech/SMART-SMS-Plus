@@ -151,11 +151,15 @@ class ContactResolver(private val context: Context) {
                     "${ContactsContract.CommonDataKinds.Phone.TYPE} IN (${matchingTypes.joinToString(",")})"
                 )
             }
+            val escapedLabel = queryLower
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
             selectionParts.add(
-                "(${ContactsContract.CommonDataKinds.Phone.TYPE} = ? AND LOWER(${ContactsContract.CommonDataKinds.Phone.LABEL}) LIKE ?)"
+                "(${ContactsContract.CommonDataKinds.Phone.TYPE} = ? AND LOWER(${ContactsContract.CommonDataKinds.Phone.LABEL}) LIKE ? ESCAPE '\\')"
             )
             selectionArgs.add(ContactsContract.CommonDataKinds.Phone.TYPE_CUSTOM.toString())
-            selectionArgs.add("%$queryLower%")
+            selectionArgs.add("%$escapedLabel%")
 
             queryPhoneSuggestions(
                 uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI,

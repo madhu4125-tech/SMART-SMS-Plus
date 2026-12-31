@@ -63,4 +63,33 @@ class GitHubUpdaterChecksumTest {
             GitHubUpdater.verifyApkMetadata("com.smartsmsplus", 201L, cert, "com.smartsmsplus", 202L, otherCert).isFailure
         )
     }
+
+    @Test
+    fun validateHttpsGitHubUrlEnforcesHttpsAndAllowedHosts() {
+        assertTrue(GitHubUpdater.validateHttpsGitHubUrl("https://api.github.com/repos/a/b/releases/latest").isSuccess)
+        assertTrue(GitHubUpdater.validateHttpsGitHubUrl("https://github.com/a/b/releases/download/v1/app.apk").isSuccess)
+        assertTrue(GitHubUpdater.validateHttpsGitHubUrl("https://objects.githubusercontent.com/abc/app.apk").isSuccess)
+        assertTrue(GitHubUpdater.validateHttpsGitHubUrl("http://github.com/a/b/app.apk").isFailure)
+        assertTrue(GitHubUpdater.validateHttpsGitHubUrl("https://evil.example.com/app.apk").isFailure)
+        assertTrue(GitHubUpdater.validateHttpsGitHubUrl("https://github.com.evil.com/app.apk").isFailure)
+        assertTrue(GitHubUpdater.validateHttpsGitHubUrl("https://user:pass@github.com/a/b/app.apk").isFailure)
+    }
+
+    @Test
+    fun resolveSafeApkFileRejectsTraversalAndNonApk() {
+        val dir = java.io.File.createTempFile("upd_test_", "").apply {
+            delete()
+            mkdirs()
+        }
+        try {
+            assertTrue(GitHubUpdater.resolveSafeApkFile(dir, "SMART-SMS-Plus.apk").isSuccess)
+            assertTrue(GitHubUpdater.resolveSafeApkFile(dir, "../escape.apk").isFailure)
+            assertTrue(GitHubUpdater.resolveSafeApkFile(dir, "sub/app.apk").isFailure)
+            assertTrue(GitHubUpdater.resolveSafeApkFile(dir, "sub\\app.apk").isFailure)
+            assertTrue(GitHubUpdater.resolveSafeApkFile(dir, "notes.txt").isFailure)
+            assertTrue(GitHubUpdater.resolveSafeApkFile(dir, "").isFailure)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

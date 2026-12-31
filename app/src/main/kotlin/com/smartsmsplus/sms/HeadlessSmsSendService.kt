@@ -30,7 +30,11 @@ class HeadlessSmsSendService : Service() {
         app.container.applicationScope.launch {
             try {
                 // Support comma/semicolon separated recipients if provided by the dialer.
-                val targets = recipient.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }
+                val targets = recipient.split(',', ';')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .take(MAX_QUICK_REPLY_RECIPIENTS)
                 targets.forEach { target ->
                     app.container.smsRepository.sendSms(
                         recipient = target,
@@ -43,5 +47,9 @@ class HeadlessSmsSendService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    companion object {
+        private const val MAX_QUICK_REPLY_RECIPIENTS = 5
     }
 }

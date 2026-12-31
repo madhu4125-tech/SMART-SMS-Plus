@@ -253,4 +253,11 @@ class RuleEngineTest {
         )
         assertEquals(Category.PERSONAL, unknownNumber.category)
     }
+
+    @Test
+    fun rejectsUnsafeBackreferenceRegexPatterns() {
+        assertTrue(RuleEngine.validateRegexPattern("""(\w+)\1+""").isFailure)
+        assertTrue(RuleEngine.validateRegexPattern("""(a+)\1""").isFailure)
+        assertTrue(RuleEngine.validateRegexPattern("""free\s+offer""").isSuccess)
+    }
 }

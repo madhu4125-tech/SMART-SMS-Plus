@@ -143,12 +143,14 @@ fun ConversationScreen(
     var deleteConfirmMessage by remember { mutableStateOf<SmsMessage?>(null) }
     var showDeleteSelectedDialog by remember { mutableStateOf(false) }
     var reminderDraft by remember { mutableStateOf<ReminderDraftInput?>(null) }
+    var pendingOpenUrl by remember { mutableStateOf<String?>(null) }
     var didHandleFocus by remember(focusSmsId) { mutableStateOf(false) }
     var highlightedSmsId by remember(focusSmsId) { mutableStateOf(-1L) }
 
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
     val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val thread = state.thread
     val inSelectionMode = state.selectedMessageIds.isNotEmpty()
@@ -258,12 +260,13 @@ fun ConversationScreen(
                             if (inSelectionMode) {
                                 onToggleSelectMessage(message.smsId)
                             } else {
-                                clipboardManager.setText(AnnotatedString(code))
+                                com.smartsmsplus.notification.OtpClipboardHelper.copyOtp(context, code)
                                 scope.launch {
-                                    snackbarHostState.showSnackbar("Copied OTP $code", duration = SnackbarDuration.Short)
+                                    snackbarHostState.showSnackbar("Copied OTP (clears in 60s)", duration = SnackbarDuration.Short)
                                 }
                             }
                         },
+                        onConfirmUrl = { url -> pendingOpenUrl = url },
                         onRetry = { onRetryMessage(message) },
                         onLongClick = {
                             if (inSelectionMode) {
@@ -436,6 +439,17 @@ fun ConversationScreen(
         onDismiss = { showSenderDetailsDialog = false }
     )
 
+    OpenLinkConfirmDialog(
+        url = pendingOpenUrl,
+        onDismiss = { pendingOpenUrl = null },
+        onConfirm = { url ->
+            pendingOpenUrl = null
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        }
+    )
+
     reminderDraft?.let { draft ->
         ReminderEditorDialog(
             initial = draft,
@@ -508,8 +522,9 @@ private fun ConversationTopBar(
                         }
                     }
                     if (thread != null) {
+                        val subtitleAddress = formatSenderAddress(thread.rawAddress)
                         Text(
-                            text = "${thread.category.displayName} · ${thread.rawAddress}",
+                            text = "${thread.category.displayName} · $subtitleAddress",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -738,6 +753,7 @@ private fun SenderDetailsDialog(
     if (!visible || thread == null) return
     val context = LocalContext.current
     val isNumeric = RuleEngine.looksNumericAddress(thread.rawAddress)
+    val displayAddress = formatSenderAddress(thread.rawAddress)
     val matchedSim = if (thread.preferredSubId > 0) {
         activeSims.firstOrNull { it.subId == thread.preferredSubId }
     } else {
@@ -792,10 +808,10 @@ private fun SenderDetailsDialog(
                 ) {
                     SenderDetailRow(
                         label = if (isNumeric) "Phone number" else "Sender ID",
-                        value = thread.rawAddress,
+                        value = displayAddress,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = { onCopySender(thread.rawAddress) }) {
+                    IconButton(onClick = { onCopySender(displayAddress) }) {
                         Icon(
                             imageVector = Icons.Outlined.ContentCopy,
                             contentDescription = "Copy",
@@ -879,6 +895,63 @@ private fun SenderDetailRow(
     }
 }
 
+private fun formatSenderAddress(rawAddress: String): String =
+    if (RuleEngine.looksNumericAddress(rawAddress)) {
+        DisplayFormatters.formatDialableNumber(rawAddress).ifEmpty { rawAddress }
+    } else {
+        rawAddress
+    }
+
+@Composable
+private fun OpenLinkConfirmDialog(
+    url: String?,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    if (url.isNullOrBlank()) return
+    val isInsecureHttp = url.startsWith("http://", ignoreCase = true)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = { Text("Open external link?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = if (isInsecureHttp) {
+                        "Warning: This link uses unencrypted HTTP. Only open it if you trust the sender."
+                    } else {
+                        "Verify the web address before opening it in your browser."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isInsecureHttp) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+                SelectionContainer {
+                    Text(
+                        text = url,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(url) }) {
+                Text("Open")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
 @Composable
 private fun MessageActionsDialog(
     message: SmsMessage,
@@ -945,6 +1018,7 @@ private fun MessageBubble(
     isSelected: Boolean,
     onClick: () -> Unit,
     onCopyOtp: (String) -> Unit,
+    onConfirmUrl: (String) -> Unit,
     onRetry: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -970,6 +1044,8 @@ private fun MessageBubble(
         buildLinkifiedText(message.body, linkColor) { target ->
             if (inSelectionMode) {
                 onClick()
+            } else if (target.startsWith("http://", true) || target.startsWith("https://", true)) {
+                onConfirmUrl(target)
             } else {
                 runCatching {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))

@@ -147,7 +147,7 @@ fun InboxScreen(
 ) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
-    val clipboardManager = LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
 
     var showTabMenu by remember { mutableStateOf(false) }
@@ -569,10 +569,10 @@ fun InboxScreen(
                                     }
                                 },
                                 onCopyOtp = { code ->
-                                    clipboardManager.setText(AnnotatedString(code))
+                                    com.smartsmsplus.notification.OtpClipboardHelper.copyOtp(context, code)
                                     scope.launch {
                                         snackbarHostState.showSnackbar(
-                                            message = "Copied OTP $code",
+                                            message = "Copied OTP (clears in 60s)",
                                             duration = SnackbarDuration.Short
                                         )
                                     }

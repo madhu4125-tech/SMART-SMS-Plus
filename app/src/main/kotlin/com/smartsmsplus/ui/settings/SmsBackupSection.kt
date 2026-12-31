@@ -239,6 +239,14 @@ private fun SmsBackupPasswordDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
+            val view = androidx.compose.ui.platform.LocalView.current
+            androidx.compose.runtime.DisposableEffect(view) {
+                val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+                window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                onDispose {
+                    window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = note,
@@ -252,7 +260,10 @@ private fun SmsBackupPasswordDialog(
                     singleLine = true,
                     isError = tooShort,
                     visualTransformation = transformation,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (requireConfirmation) {
@@ -263,7 +274,10 @@ private fun SmsBackupPasswordDialog(
                         singleLine = true,
                         isError = mismatch,
                         visualTransformation = transformation,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -278,6 +292,12 @@ private fun SmsBackupPasswordDialog(
                         text = "Passwords do not match.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error
+                    )
+                } else if (requireConfirmation && password.length in SmsBackupCodec.MIN_PASSWORD_LENGTH..9) {
+                    Text(
+                        text = "Tip: Use 10+ characters or a passphrase for stronger protection.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 TextButton(onClick = { showPassword = !showPassword }) {
